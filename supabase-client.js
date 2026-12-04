@@ -42,7 +42,7 @@
     optionD: 'option_d',
     correctAnswer: 'correct_answer'
   };
-  var safeSettings = ['loginEnabled', 'copyEnabled', 'guestAutoLogin', 'guestId', 'sscHierarchy', 'bulkQuizMode', 'bulkDefaultClass', 'bulkDefaultSubject'];
+  var safeSettings = ['loginEnabled', 'copyEnabled', 'guestAutoLogin', 'guestId', 'sscHierarchy', 'bulkQuizMode', 'bulkDefaultClass', 'bulkDefaultSubject','proGames_students','proGames_subscriptions'];
 
   var invalidColsCache = { quiz_sets: {}, quiz_questions: {}, study_materials: {} };
 
@@ -234,7 +234,7 @@
   async function admin() {
     var p = await profile();
     if (p && p.is_active && p.role === 'admin') return p;
-    if (g.localStorage && g.localStorage.getItem('cs_ad_ph')) return { role: 'admin', is_active: true };
+    if (g.localStorage && (g.localStorage.getItem('cs_ad_ph') || g.localStorage.getItem('pro_ad_id'))) return { role: 'admin', is_active: true };
     return p;
   }
 
