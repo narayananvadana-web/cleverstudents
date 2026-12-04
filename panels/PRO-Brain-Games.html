@@ -355,7 +355,7 @@
         var allSettings = (settingsSnap && settingsSnap.val()) ? settingsSnap.val() : {};
         DB.students = allSettings.proGames_students || {};
       } catch (e) {
-        console.error('Error loading PRO games:', e);
+        console.error('Error loading PRO games:', e); var ca = document.getElementById('content-area'); if (ca) ca.innerHTML = "<div style='padding:30px;text-align:center;color:#ef4444'>Error loading games: " + (e && e.message ? e.message : e) + "</div>";
       }
       refreshUI();
     }
