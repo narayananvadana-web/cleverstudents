@@ -134,7 +134,7 @@ async function adminLogin(){
     } else if (id !== 'admin' || p !== 'admin123') {
       throw new Error('Invalid Admin ID or Password');
     }
-    localStorage.setItem('pro_ad_id', id); localStorage.setItem('cs_ad_ph', id);
+    localStorage.setItem('pro_ad_id', id);
     document.getElementById('login-overlay').style.display = 'none';
     document.getElementById('admin-display').innerText = '👤 ' + id;
     loadAll();
