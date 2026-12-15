@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -612,7 +612,19 @@
       db.ref(refMap[currentTab]).once('value').then(function(snap){
         let fetchedData = snap.val();
         if (typeof fetchedData === 'string') { try { fetchedData = JSON.parse(fetchedData); } catch(e) { fetchedData = {}; } }
-        allData[keyMap[currentTab]] = fetchedData || {};
+        fetchedData = fetchedData || {};
+      if (currentTab === 'games') {
+        var filteredGames = {};
+        Object.keys(fetchedData).forEach(function(k) {
+          var g = fetchedData[k];
+          var isProItem = g && (g.isPro === true || (g.metadata && g.metadata.isPro === true) || String(k).indexOf('pro_game_') === 0);
+          if (!isProItem) {
+            filteredGames[k] = g;
+          }
+        });
+        fetchedData = filteredGames;
+      }
+      allData[keyMap[currentTab]] = fetchedData;
         renderContent(keyMap[currentTab]);
       }).catch(function(err){
         ac.innerHTML='<div style="padding:40px;text-align:center;color:#ef4444;">Error loading data</div>';
@@ -1173,6 +1185,7 @@
 
       function getOrder(k,def){
         var it=data[k];
+        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
         if(isQuiz){
           return (it&&it.length&&it[0].order!==undefined)?it[0].order:def;
         }
@@ -1195,6 +1208,7 @@
 
       var rm={'theory':'theoryDatabase','quiz':'questionBank','mindmap':'mindMapDatabase','papers':'papersDatabase','games':'gamesDatabase','projects':'projectsDatabase','videos':'videosDatabase','skills':'skillsDatabase'};
       try {
+        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
         if(isQuiz){
           if(data[keyA]&&data[keyA].length){
             data[keyA].forEach(function(q){ q.order=orderB; });
@@ -1321,6 +1335,7 @@
         var k=keys[i];
         var item=data[k];
 
+        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
         if(isQuiz){
           var parts=k.split('_');
           var qSub=parts.length>1?parts[1]:null;
@@ -1436,7 +1451,8 @@
             h+='<div class="drag-handle" title="Drag to reorder">☰</div>';
             h+='<div class="item-toggle"><label class="toggle-switch"><input type="checkbox" '+(isChecked?'checked':'')+' onchange="toggleSelect('+q(k)+',this.checked)" onclick="event.stopPropagation()"><span class="toggle-slider"></span></label></div>';
             h+='<div class="item-info">';
-            if(isQuiz){
+            if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
+        if(isQuiz){
               var cnt=Array.isArray(item)?item.length:0;
               h+='<strong>📖 '+sanitizeHTML(parseQuizKey(k))+'</strong><span class="tag tag-teal">'+cnt+' Qs</span>';
               if(meta.chapter)h+='<span class="tag tag-red">Ch '+sanitizeHTML(meta.chapter)+'</span>';
@@ -1454,7 +1470,8 @@
             }
             h+='</div>';
             h+='<div class="item-actions">';
-            if(isQuiz){
+            if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
+        if(isQuiz){
               h+='<button class="btn btn-blue btn-xs" onclick="event.stopPropagation();viewQuizGroup('+q(ek)+')">👁 View</button>';
               h+='<button class="btn btn-teal btn-xs" title="Download exact quiz_output.csv" onclick="event.stopPropagation();downloadSingleOriginal('+q(dk)+','+q(ek)+',\'csv\')">📥 CSV</button>';
             }else{
@@ -2101,6 +2118,7 @@
       for(var i=0;i<Math.min(8,rows.length);i++){
         var r=rows[i];
         h+='<tr><td>'+(i+1)+'</td>';
+        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0))continue;
         if(isQuiz){
           var optObj=r.options||{};
           h+='<td>'+sanitizeHTML(kSubject?(r[kSubject]||''):(r.subject||''))+'</td>';
@@ -2801,3 +2819,4 @@
 
 </body>
 </html>
+
