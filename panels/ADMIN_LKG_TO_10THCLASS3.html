@@ -1318,7 +1318,7 @@
     function getFilteredAndSortedKeys(keys,data,isQuiz,isCommon){
       var filtered=[];
       for(var i=0;i<keys.length;i++){
-        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0||(!item.class&&item.category)))continue;
+        if(currentTab==='games'&&window.isStrictProGame&&window.isStrictProGame(item,k))continue;
         var k=keys[i];
         var item=data[k];
 
@@ -1390,7 +1390,7 @@
           cn=(parts.length>0?parts[0].replace('Class','').replace(/\s+/g,''):'')||'General';
           sub=parts.length>1?parts[1]:'General';
         }else{
-          cn=(meta.class!==undefined&&meta.class!==null&&meta.class!=='')?String(meta.class):'General';
+          cn=window.resolveItemClassNum?window.resolveItemClassNum(meta,k):((meta.class!==undefined&&meta.class!==null&&meta.class!=='')?String(meta.class):'General');
           sub=meta.subject||'General';
         }
         if(!classes[cn])classes[cn]={};
@@ -2801,5 +2801,24 @@
   <script src="/footer.js"></script>
   <script src="/global-navbar.js"></script>
 
+<script>
+window.isStrictProGame = function(item, k) {
+  if (!item && !k) return false;
+  var ks = String(k || '');
+  if (ks.indexOf('pro_game_') === 0) return true;
+  if (item && (item.isPro === true || (item.metadata && item.metadata.isPro === true))) return true;
+  return false;
+};
+window.resolveItemClassNum = function(meta, k) {
+  var raw = '';
+  if (meta && meta.class !== undefined && meta.class !== null && meta.class !== '') raw = String(meta.class);
+  else if (meta && meta.class_level !== undefined && meta.class_level !== null && meta.class_level !== '') raw = String(meta.class_level);
+  var m = raw.match(/\b(10|[1-9])\b/);
+  if (m) return m[1];
+  var km = String(k || '').match(/^Class(10|[1-9])_/i);
+  if (km) return km[1];
+  return 'General';
+};
+</script>
 </body>
 </html>
