@@ -438,7 +438,7 @@
     function renderQuizView(so, ca, h){
       var prefix = 'Class' + cls + '_' + sub;
       var qData = DB.quiz || {};
-      var matchedKeys = Object.keys(qData).filter(function(k){ return k.indexOf(prefix) === 0; });
+      var matchedKeys = Object.keys(qData).filter(function(k){ if (window.isProBrainGameItem && window.isProBrainGameItem(k, k && k.key)) return false; return k.indexOf(prefix) === 0; });
 
       if(!matchedKeys.length){
         h += '<div style="padding:40px;text-align:center;color:var(--mut);">⏳ No quizzes found for Class ' + cls + ' ' + sub + '. Check other classes or open <b>🏆 Grand Master</b> to mix tests!</div>';
@@ -644,7 +644,7 @@
 
         var tc = stk.length, bpt = Math.floor(tm / tc), ext = tm % tc, dist = [];
         for (var i = 0; i < tc; i++) dist.push({ key: stk[i], count: bpt + (i < ext ? 1 : 0) });
-        dist = shuffleArray(dist).filter(function(d){ return d.count > 0; });
+        dist = shuffleArray(dist).filter(function(d){ if (window.isProBrainGameItem && window.isProBrainGameItem(d, d && d.key)) return false; return d.count > 0; });
 
         dist.forEach(function(d){
           var qs = DB.quiz[d.key] || [];
@@ -810,7 +810,7 @@
     }
 
     function renderListView(dbObj, so, ca, h, typeLabel){
-      var items = getArr(dbObj).filter(function(it){
+      var items = getArr(dbObj).filter(function(it){ if (window.isProBrainGameItem && window.isProBrainGameItem(it, it && it.key)) return false;
         return (!it.subject || it.subject === sub) && (!it.class || String(it.class) === String(cls));
       });
 
@@ -832,7 +832,7 @@
     }
 
     function renderIframeView(dbObj, ca, h, type){
-      var items = getArr(dbObj).filter(function(it){
+      var items = getArr(dbObj).filter(function(it){ if (window.isProBrainGameItem && window.isProBrainGameItem(it, it && it.key)) return false;
         return (!it.subject || it.subject === sub) && (!it.class || String(it.class) === String(cls));
       });
 
@@ -867,7 +867,7 @@
     }
 
     function renderSkillsView(ca, h){
-      var items = getArr(DB.skills).filter(function(s){ return s.category === skillCat; });
+      var items = getArr(DB.skills).filter(function(s){ if (window.isProBrainGameItem && window.isProBrainGameItem(s, s && s.key)) return false; return s.category === skillCat; });
       h += '<div class="sub-row" style="background:rgba(0,0,0,.15);">';
       SKILLS.forEach(function(c){
         h += '<button class="btn-sub ' + (skillCat===c ? 'active' : '') + '" style="background:linear-gradient(135deg,#db2777,#be185d);" onclick="setSkill(\'' + c + '\')">' + c + '</button>';
@@ -924,5 +924,15 @@
   <!-- Global Navbar & Footer -->
   <script src="../footer.js"></script>
   <script src="../global-navbar.js"></script>
+<script>
+window.isProBrainGameItem = function(it, k) {
+  if (!it && !k) return false;
+  var keyStr = String(k || (it && (it.key || it.legacy_key || it.id)) || '');
+  if (keyStr.indexOf('pro_game_') === 0) return true;
+  if (it && (it.isPro === true || (it.metadata && it.metadata.isPro === true))) return true;
+  if (it && !it.class && !it.class_level && it.category) return true;
+  return false;
+};
+</script>
 </body>
 </html>
