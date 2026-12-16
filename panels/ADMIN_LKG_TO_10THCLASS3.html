@@ -1318,6 +1318,7 @@
     function getFilteredAndSortedKeys(keys,data,isQuiz,isCommon){
       var filtered=[];
       for(var i=0;i<keys.length;i++){
+        if(currentTab==='games'&&item&&(item.isPro===true||(item.metadata&&item.metadata.isPro===true)||String(k).indexOf('pro_game_')===0||(!item.class&&item.category)))continue;
         var k=keys[i];
         var item=data[k];
 
@@ -1406,6 +1407,7 @@
       });
       var globalIdx=0;
       sortedClasses.forEach(function(cn){
+        if(cn==='General'||String(cn).toLowerCase()==='general')return;
         var c=classCols[cn]||'#64748b';
         var cid='adgc_'+dk+'_'+(cn.replace(/\s+/g,''));
         var totalInClass=0;
