@@ -2826,5 +2826,161 @@ window.resolveItemClassNum = function(meta, k) {
   return 'General';
 };
 </script>
+<script>
+window.getFilteredAndSortedKeys = function(keys, data, isQuiz, isCommon) {
+  var filtered = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (!k || k === 'undefined' || k === 'null') continue;
+    var item = data[k];
+
+    if (currentTab === 'games') {
+      var ks = String(k);
+      var isPro = item && (item.isPro === true || (item.metadata && item.metadata.isPro === true) || ks.indexOf('pro_game_') === 0);
+      if (isPro) continue;
+    }
+
+    if (isQuiz) {
+      var parts = k.split('_');
+      var qSub = parts.length > 1 ? parts[1] : null;
+      var qCls = parts.length > 0 ? parts[0].replace('Class', '') : null;
+      if (currentFilters.subject !== 'ALL' && qSub !== currentFilters.subject) continue;
+      if (currentFilters.class !== 'ALL' && qCls !== currentFilters.class) continue;
+    } else if (currentTab === 'skills') {
+      if (currentFilters.category !== 'ALL' && item && item.category !== currentFilters.category) continue;
+    } else if (currentFilters.subject !== 'ALL' || currentFilters.class !== 'ALL') {
+      var cNum = '';
+      if (item && item.class !== undefined && item.class !== null && item.class !== '') {
+        var cm = String(item.class).match(/(?:^|[^0-9])(10|[1-9])(?=$|[^0-9])/);
+        if (cm) cNum = cm[1];
+      }
+      if (!cNum) {
+        var km = String(k).match(/^Class(10|[1-9])_/i);
+        if (km) cNum = km[1];
+      }
+      if (currentFilters.subject !== 'ALL' && (!item || item.subject !== currentFilters.subject)) continue;
+      if (currentFilters.class !== 'ALL' && cNum !== String(currentFilters.class)) continue;
+    }
+    filtered.push(k);
+  }
+
+  if (currentFilters.sort === 'az') {
+    filtered.sort(function(a, b) {
+      var na = isQuiz ? parseQuizKey(a) : ((data[a] && (data[a].title || data[a].topic)) || a);
+      var nb = isQuiz ? parseQuizKey(b) : ((data[b] && (data[b].title || data[b].topic)) || b);
+      return naturalTitleCompare(na, nb);
+    });
+  } else if (currentFilters.sort === 'za') {
+    filtered.sort(function(a, b) {
+      var na = ((data[a] && data[a].title) || a).toLowerCase();
+      var nb = ((data[b] && data[b].title) || b).toLowerCase();
+      return nb.localeCompare(na);
+    });
+  } else if (currentFilters.sort === 'oldest') {
+    filtered.reverse();
+  }
+  return filtered;
+};
+
+window.renderGroupedList = function(keys, data, dk, isQuiz) {
+  var classCols = {'1':'#ef4444','2':'#f97316','3':'#f59e0b','4':'#10b981','5':'#0d9488','6':'#3b82f6','7':'#8b5cf6','8':'#d946ef','9':'#ec4899','10':'#e11d48'};
+  var classes = {};
+
+  keys.forEach(function(k) {
+    var item = data[k];
+    var meta = isQuiz ? (Array.isArray(item) && item.length ? item[0] : {}) : (item || {});
+    var cn, sub;
+    if (dk === 'skills') {
+      cn = '💡 Skills';
+      sub = meta.category || 'General';
+    } else if (isQuiz) {
+      var parts = k.split('_');
+      cn = (parts.length > 0 ? parts[0].replace('Class', '').replace(/\s+/g, '') : '') || 'General';
+      sub = parts.length > 1 ? parts[1] : 'General';
+    } else {
+      var rawC = '';
+      if (meta.class !== undefined && meta.class !== null && meta.class !== '') rawC = String(meta.class);
+      else if (meta.class_level !== undefined && meta.class_level !== null && meta.class_level !== '') rawC = String(meta.class_level);
+      var m = rawC.match(/(?:^|[^0-9])(10|[1-9])(?=$|[^0-9])/);
+      if (!m) {
+        var km = String(k).match(/^Class(10|[1-9])_/i);
+        if (km) cn = km[1];
+        else cn = 'General';
+      } else {
+        cn = m[1];
+      }
+      sub = meta.subject || 'General';
+    }
+
+    if (cn === 'General') return;
+
+    if (!classes[cn]) classes[cn] = {};
+    if (!classes[cn][sub]) classes[cn][sub] = [];
+    classes[cn][sub].push(k);
+  });
+
+  var h = '';
+  var sortedClasses = Object.keys(classes).sort(function(a, b) {
+    var an = parseInt(a, 10), bn = parseInt(b, 10);
+    if (a === '💡 Skills') return 1;
+    if (b === '💡 Skills') return -1;
+    if (!isNaN(an) && !isNaN(bn)) return an - bn;
+    return a.localeCompare(b);
+  });
+
+  var globalIdx = 0;
+  sortedClasses.forEach(function(cn) {
+    var c = classCols[cn] || '#64748b';
+    var cid = 'adgc_' + dk + '_' + cn.replace(/\s+/g, '');
+    var totalInClass = 0;
+    Object.keys(classes[cn]).forEach(function(s) { totalInClass += classes[cn][s].length; });
+
+    h += '<div class="nested-row" style="background:linear-gradient(135deg,' + c + ',#1e293b)" onclick="tog(' + q(cid) + ')"><span>🎓 ' + sanitizeHTML(cn === '💡 Skills' ? cn : 'Class ' + cn) + '</span><span>[' + totalInClass + ' Items] View [+]</span></div>';
+    h += '<div id="' + cid + '" class="nested-sub"><div class="nested-list">';
+
+    var subs = Object.keys(classes[cn]);
+    subs.forEach(function(sub, si) {
+      var sid = cid + '_s' + si;
+      var karr = classes[cn][sub];
+      var scnt = 0, subTags = '';
+      karr.forEach(function(k) {
+        var meta = isQuiz ? (Array.isArray(data[k]) && data[k].length ? data[k][0] : {}) : (data[k] || {});
+        if (isQuiz && Array.isArray(data[k])) scnt += data[k].length;
+        else scnt++;
+        if (meta.topic && subTags.indexOf(meta.topic) === -1) subTags += '<span class="tag tag-green">📘 ' + sanitizeHTML(meta.topic) + '</span>';
+      });
+
+      h += '<div class="nested-row sub" style="background:' + c + '" onclick="tog(' + q(sid) + ')"><span>📚 ' + sanitizeHTML(sub) + subTags + '</span><span>[' + karr.length + ' · ' + scnt + '] View [+]</span></div>';
+      h += '<div id="' + sid + '" class="nested-sub">';
+
+      karr.forEach(function(k) {
+        var item = data[k];
+        var meta = isQuiz ? (Array.isArray(item) && item.length ? item[0] : {}) : (item || {});
+        var ek = escapeAttr(k);
+        var isChecked = selectedItems[k] ? true : false;
+        var selClass = selectedItems[k] ? 'selected' : '';
+
+        h += '<div class="list-item ' + selClass + '" data-key="' + ek + '" data-index="' + globalIdx + '" draggable="true" ondragstart="handleDragStart(event)" ondragend="handleDragEnd(event)" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">';
+        globalIdx++;
+        h += '<div class="drag-handle" title="Drag to reorder">☰</div>';
+        h += '<div class="item-toggle"><label class="toggle-switch"><input type="checkbox" ' + (isChecked ? 'checked' : '') + ' onchange="toggleSelect(' + q(k) + ',this.checked)" onclick="event.stopPropagation()"><span class="toggle-slider"></span></label></div>';
+        h += '<div class="item-info"><strong>' + (meta.title ? sanitizeHTML(meta.title.replace(/<[^>]*>/g, '')) : 'Untitled') + '</strong>';
+        if (meta.topic) h += '<span class="tag tag-green">' + sanitizeHTML(meta.topic) + '</span>';
+        h += '</div>';
+        h += '<div class="item-actions">';
+        h += '<button class="btn btn-teal btn-xs" onclick="event.stopPropagation();downloadSingleOriginal(' + q(dk) + ',' + q(ek) + ',\'html\')">📥 HTML</button>';
+        h += '<button class="btn btn-purple btn-xs" onclick="event.stopPropagation();downloadSingleOriginal(' + q(dk) + ',' + q(ek) + ',\'txt\')">📄 TXT</button>';
+        h += '<button class="btn btn-blue btn-xs" onclick="event.stopPropagation();editItem(' + q(dk) + ',' + q(ek) + ')">✏️ Edit</button>';
+        h += '<button class="btn btn-red btn-xs" onclick="event.stopPropagation();deleteSingle(' + q(dk) + ',' + q(ek) + ')">🗑</button>';
+        h += '</div></div>';
+      });
+
+      h += '</div>';
+    });
+    h += '</div></div>';
+  });
+  return h;
+};
+</script>
 </body>
 </html>
