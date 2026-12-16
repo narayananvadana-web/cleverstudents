@@ -2810,12 +2810,18 @@ window.isStrictProGame = function(item, k) {
   return false;
 };
 window.resolveItemClassNum = function(meta, k) {
-  var raw = '';
-  if (meta && meta.class !== undefined && meta.class !== null && meta.class !== '') raw = String(meta.class);
-  else if (meta && meta.class_level !== undefined && meta.class_level !== null && meta.class_level !== '') raw = String(meta.class_level);
-  var m = raw.match(/\b(10|[1-9])\b/);
-  if (m) return m[1];
-  var km = String(k || '').match(/^Class(10|[1-9])_/i);
+  var candidates = [];
+  if (meta) {
+    if (meta.class !== undefined && meta.class !== null && meta.class !== '') candidates.push(String(meta.class));
+    if (meta.class_level !== undefined && meta.class_level !== null && meta.class_level !== '') candidates.push(String(meta.class_level));
+    if (meta.metadata && meta.metadata.class !== undefined) candidates.push(String(meta.metadata.class));
+    if (meta.metadata && meta.metadata.class_level !== undefined) candidates.push(String(meta.metadata.class_level));
+  }
+  for (var i = 0; i < candidates.length; i++) {
+    var m = candidates[i].match(/(?:^|[^0-9])(10|[1-9])(?=$|[^0-9])/);
+    if (m) return m[1];
+  }
+  var km = String(k || '').match(/class[_\-\s]*?(10|[1-9])(?:_|[^0-9]|$)/i);
   if (km) return km[1];
   return 'General';
 };
