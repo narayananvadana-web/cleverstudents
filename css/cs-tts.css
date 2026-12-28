@@ -1,0 +1,315 @@
+/* =========================================================
+   Clever Students — Global Web Speech API TTS Styles
+   File: css/cs-tts.css
+   Zero project-specific dependencies.
+   ========================================================= */
+
+/* --- Auto-Mounted Theory Container Button --- */
+.cs-tts-mount-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.cs-tts-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #ffffff;
+  font-family: var(--font, 'Nunito', system-ui, -apple-system, sans-serif);
+  font-size: 0.84rem;
+  font-weight: 800;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.35);
+  transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cs-tts-trigger-btn:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, #1d4ed8, #1e40af);
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.45);
+}
+
+.cs-tts-trigger-btn:focus-visible {
+  outline: 2px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.cs-tts-trigger-btn.cs-tts-playing {
+  background: linear-gradient(135deg, #10b981, #059669);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.55);
+}
+
+/* --- Active Reading Container Interaction --- */
+.cs-tts-active-box h1,
+.cs-tts-active-box h2,
+.cs-tts-active-box h3,
+.cs-tts-active-box h4,
+.cs-tts-active-box p,
+.cs-tts-active-box li,
+.cs-tts-active-box blockquote {
+  cursor: pointer;
+}
+
+.cs-tts-active-box p:hover,
+.cs-tts-active-box li:hover {
+  background: rgba(245, 158, 11, 0.08);
+  border-radius: 6px;
+}
+
+/* --- Spotlight Highlight Styles --- */
+.tts-reading-now h1,
+.tts-reading-now h2,
+.tts-reading-now h3,
+.tts-reading-now h4,
+.tts-reading-now p,
+.tts-reading-now li,
+.tts-reading-now blockquote,
+.tts-reading-now .concept-rule,
+.tts-reading-now .deep-explanation,
+.tts-reading-now .execution-tag {
+  opacity: 0.42;
+  transition: opacity 0.28s ease, background 0.25s ease, transform 0.25s ease;
+}
+
+.tts-hl {
+  opacity: 1 !important;
+  position: relative;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.32), rgba(16, 185, 129, 0.18)) !important;
+  border-left: 6px solid #f59e0b !important;
+  padding: 10px 16px 10px 42px !important;
+  border-radius: 10px !important;
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.28), 0 0 0 2px rgba(245, 158, 11, 0.5) !important;
+  transform: scale(1.01);
+  z-index: 10;
+  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+.tts-hl::before {
+  content: '🔊';
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 1.15rem;
+  line-height: 1;
+  animation: csTtsSpeakerBounce 0.8s infinite alternate;
+}
+
+@keyframes csTtsSpeakerBounce {
+  from { transform: translateY(-50%) scale(0.9); }
+  to { transform: translateY(-50%) scale(1.2); }
+}
+
+body.light-mode .tts-hl {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.22), rgba(16, 185, 129, 0.12)) !important;
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.22), 0 0 0 2px rgba(245, 158, 11, 0.45) !important;
+}
+
+/* --- Floating TTS Control Bar --- */
+#floatingTtsBar.cs-tts-bar {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  max-width: calc(100vw - 24px);
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 2px solid #f59e0b;
+  padding: 10px 16px;
+  border-radius: 999px;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 99999;
+  color: #f8fafc;
+  font-family: var(--font, 'Nunito', system-ui, -apple-system, sans-serif);
+  flex-wrap: wrap;
+  animation: csTtsFadeIn 0.25s ease;
+}
+
+#floatingTtsBar.cs-tts-bar.show {
+  display: flex;
+}
+
+body.light-mode #floatingTtsBar.cs-tts-bar {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+
+@keyframes csTtsFadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.cs-tts-status {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: #fbbf24;
+  max-width: 190px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.light-mode .cs-tts-status {
+  color: #b45309;
+}
+
+.cs-tts-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cs-tts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s ease, transform 0.18s ease, border-color 0.18s ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.light-mode .cs-tts-btn {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+.cs-tts-btn:hover {
+  background: #334155;
+  transform: translateY(-1px);
+}
+
+body.light-mode .cs-tts-btn:hover {
+  background: #e2e8f0;
+}
+
+.cs-tts-btn:focus-visible,
+.cs-tts-select:focus-visible {
+  outline: 2px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.cs-tts-btn.cs-tts-play {
+  background: #10b981;
+  border-color: #34d399;
+  color: #ffffff;
+}
+
+.cs-tts-btn.cs-tts-play:hover {
+  background: #059669;
+}
+
+.cs-tts-btn.cs-tts-stop {
+  background: #ef4444;
+  border-color: #f87171;
+  color: #ffffff;
+}
+
+.cs-tts-btn.cs-tts-stop:hover {
+  background: #dc2626;
+}
+
+.cs-tts-btn.cs-tts-close {
+  padding: 6px 9px;
+  font-size: 0.8rem;
+}
+
+.cs-tts-select {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  max-width: 170px;
+}
+
+body.light-mode .cs-tts-select {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+/* --- Mobile Responsiveness --- */
+@media (max-width: 768px) {
+  #floatingTtsBar.cs-tts-bar {
+    bottom: 10px;
+    left: 10px;
+    right: 10px;
+    border-radius: 18px;
+    padding: 10px 12px;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .cs-tts-status {
+    max-width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .cs-tts-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .cs-tts-select {
+    max-width: 140px;
+  }
+
+  .tts-hl {
+    padding: 8px 12px 8px 36px !important;
+    transform: none;
+  }
+}
+
+/* --- Respect Reduced Motion --- */
+@media (prefers-reduced-motion: reduce) {
+  .tts-hl::before,
+  #floatingTtsBar.cs-tts-bar {
+    animation: none;
+  }
+
+  .tts-reading-now h1,
+  .tts-reading-now h2,
+  .tts-reading-now h3,
+  .tts-reading-now h4,
+  .tts-reading-now p,
+  .tts-reading-now li,
+  .tts-reading-now blockquote,
+  .tts-hl,
+  .cs-tts-btn,
+  .cs-tts-trigger-btn {
+    transition: none !important;
+  }
+}
