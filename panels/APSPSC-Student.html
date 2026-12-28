@@ -166,6 +166,10 @@
     .back-btn-row{padding:10px 15px}
     .syl-iframe{width:100%;min-height:600px;border:none;border-radius:8px;background:transparent;display:block}
     #floatingTtsBar.cs-tts-bar{right:88px;bottom:20px;max-width:calc(100vw - 108px)}
+    body.cs-tts-bar-open .chat-box,
+    body:has(#floatingTtsBar.show) .chat-box{bottom:calc(var(--cs-tts-bar-height, 68px) + 32px)}
+    body.cs-tts-warn-open .chat-box,
+    body:has(#floatingTtsBar.cs-tts-warn) .chat-box{bottom:calc(var(--cs-tts-bar-height, 148px) + 32px)}
 
     @media(max-width:768px){
       .results-score{font-size:3rem}.gt-topic-grid{grid-template-columns:1fr}
@@ -176,8 +180,12 @@
       #floatingTtsBar.cs-tts-bar{right:10px;left:10px;bottom:10px;max-width:calc(100vw - 20px)}
       body.cs-tts-bar-open .ai-btn,
       body:has(#floatingTtsBar.show) .ai-btn{bottom:calc(var(--cs-tts-bar-height, 108px) + 22px)}
+      body.cs-tts-warn-open .ai-btn,
+      body:has(#floatingTtsBar.cs-tts-warn) .ai-btn{bottom:calc(var(--cs-tts-bar-height, 192px) + 22px)}
       body.cs-tts-bar-open .chat-box,
       body:has(#floatingTtsBar.show) .chat-box{bottom:calc(var(--cs-tts-bar-height, 108px) + 86px)}
+      body.cs-tts-warn-open .chat-box,
+      body:has(#floatingTtsBar.cs-tts-warn) .chat-box{bottom:calc(var(--cs-tts-bar-height, 192px) + 86px)}
     }
     .live-sync-banner {
       display: none;
@@ -877,6 +885,19 @@
         scheduleLanguageReapply(250);
       }
     };
+    function checkTeluguVoiceForUi() {
+      if (readPrefLang() !== 'te' || !window.CSTTS) return;
+      var showMissing = function(hasTe) {
+        if (!hasTe && readPrefLang() === 'te' && typeof window.CSTTS.showTeluguMissingVoiceBanner === 'function') {
+          window.CSTTS.showTeluguMissingVoiceBanner(true);
+        }
+      };
+      if (typeof window.CSTTS.waitForTeluguVoice === 'function') {
+        window.CSTTS.waitForTeluguVoice(600).then(showMissing);
+      } else if (typeof window.CSTTS.hasTeluguVoice === 'function') {
+        showMissing(window.CSTTS.hasTeluguVoice());
+      }
+    }
     function changeLanguage(l) {
       var lang = normalizeUiLang(l);
       var s = document.getElementById('lang-select');
@@ -886,6 +907,9 @@
         s.style.animation = 'redBlink 0.3s ease-in-out 5';
       }
       applyPageLanguage(lang, { force: true });
+      if (lang === 'te') {
+        checkTeluguVoiceForUi();
+      }
     }
     syncLangSelectUI(readPrefLang());
 

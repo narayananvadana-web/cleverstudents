@@ -247,6 +247,81 @@ body.light-mode .cs-tts-status.cs-tts-status-warn {
 #floatingTtsBar.cs-tts-bar.cs-tts-warn {
   border-color: #ef4444;
   border-radius: 18px;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: min(560px, calc(100vw - 108px));
+}
+
+.cs-tts-main-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-tts-edge-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fee2e2;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.cs-tts-edge-banner.show {
+  display: flex;
+}
+
+body.light-mode .cs-tts-edge-banner {
+  background: rgba(254, 226, 226, 0.96);
+  border-color: #ef4444;
+  color: #7f1d1d;
+}
+
+.cs-tts-edge-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.cs-tts-edge-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cs-tts-btn.cs-tts-edge-btn {
+  background: linear-gradient(135deg, #0284c7, #0369a1);
+  border-color: #38bdf8;
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.cs-tts-btn.cs-tts-edge-btn:hover {
+  background: linear-gradient(135deg, #0369a1, #075985);
+}
+
+.cs-tts-btn.cs-tts-copy-btn {
+  background: #334155;
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #f8fafc;
+}
+
+.cs-tts-btn.cs-tts-copy-btn:hover {
+  background: #475569;
+}
+
+body.light-mode .cs-tts-btn.cs-tts-copy-btn {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.25);
+  color: #0f172a;
 }
 
 .cs-tts-controls {
@@ -344,14 +419,26 @@ body.light-mode .cs-tts-select {
 
 /* --- Mobile Responsiveness --- */
 @media (max-width: 768px) {
-  #floatingTtsBar.cs-tts-bar {
+  #floatingTtsBar.cs-tts-bar,
+  #floatingTtsBar.cs-tts-bar.cs-tts-warn {
     bottom: 10px;
     left: 10px;
     right: 10px;
+    max-width: calc(100vw - 20px);
     border-radius: 18px;
     padding: 10px 12px;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  .cs-tts-main-row {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .cs-tts-edge-actions {
+    width: 100%;
+    justify-content: flex-start;
   }
 
   .cs-tts-status,

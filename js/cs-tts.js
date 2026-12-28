@@ -57,7 +57,7 @@
   var TELUGU_SCRIPT_RE = /[\u0C00-\u0C7F]/;
   var TELUGU_CHUNK_LIMIT = 110;
   var DEFAULT_CHUNK_LIMIT = 120;
-  var TELUGU_NO_VOICE_MSG = '⚠️ తెలుగు వాయిస్ (te-IN) ఇన్‌స్టాల్ కాలేదు. Windows/Android సెట్టింగ్స్‌లో Telugu TTS voice ఇన్‌స్టాల్ చేయండి.';
+  var TELUGU_NO_VOICE_MSG = 'తెలుగు వాయిస్ ఈ బ్రౌజర్‌లో అందుబాటులో లేదు. దయచేసి Microsoft Edge బ్రౌజర్‌లో ఓపెన్ చేయండి.';
 
   window._activeUtterance = window._activeUtterance || null;
 
@@ -127,6 +127,62 @@
     return DEFAULT_CHUNK_LIMIT;
   }
 
+  function getEdgeLaunchUrl() {
+    var currentUrl = '';
+    try {
+      currentUrl = (window.location && window.location.href) ? String(window.location.href) : '';
+    } catch (e) {}
+    if (!currentUrl) return 'microsoft-edge:';
+    if (currentUrl.indexOf('microsoft-edge:') === 0) return currentUrl;
+    return 'microsoft-edge:' + currentUrl;
+  }
+
+  function fallbackCopyText(text, onDone) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      if (ta.style) {
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+      }
+      if (document.body) {
+        document.body.appendChild(ta);
+        if (typeof ta.select === 'function') ta.select();
+        if (typeof document.execCommand === 'function') document.execCommand('copy');
+        if (ta.parentNode && typeof ta.parentNode.removeChild === 'function') {
+          ta.parentNode.removeChild(ta);
+        }
+      }
+    } catch (e) {}
+    if (typeof onDone === 'function') onDone();
+  }
+
+  function copyCurrentUrl(btn) {
+    var url = '';
+    try {
+      url = (window.location && window.location.href) ? String(window.location.href) : '';
+    } catch (e) {}
+    if (!url) return;
+    function markCopied() {
+      if (!btn) return;
+      var orig = btn.getAttribute('data-orig-label') || btn.textContent || 'Copy URL';
+      if (!btn.getAttribute('data-orig-label')) btn.setAttribute('data-orig-label', orig);
+      btn.textContent = '✓ Copied!';
+      window.setTimeout(function () {
+        btn.textContent = orig;
+      }, 2000);
+    }
+    if (typeof navigator !== 'undefined' && navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(url).then(markCopied, function () {
+        fallbackCopyText(url, markCopied);
+      });
+    } else {
+      fallbackCopyText(url, markCopied);
+    }
+  }
+
   // ---------------------------------------------------------
   // 1. VOICE LOADING & SELECTION (en, te, hi, ta, ml, kn + fallbacks)
   // ---------------------------------------------------------
@@ -166,6 +222,55 @@
     return getVoicesForLang(langCode).length > 0;
   }
 
+  function hasTeluguVoice() {
+    return hasVoiceForLang('te-IN');
+  }
+
+  function waitForTeluguVoice(timeoutMs) {
+    var waitMs = (typeof timeoutMs === 'number' && timeoutMs >= 0) ? timeoutMs : 600;
+    refreshVoicesArray();
+    if (hasTeluguVoice()) {
+      return Promise.resolve(true);
+    }
+    if (!synth || voicesLoaded || availableVoices.length > 0) {
+      return Promise.resolve(false);
+    }
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = null;
+      var finish = function () {
+        if (done) return;
+        done = true;
+        if (timer) window.clearTimeout(timer);
+        if (synth && typeof synth.removeEventListener === 'function') {
+          try { synth.removeEventListener('voiceschanged', onChanged); } catch (e) {}
+        }
+        refreshVoicesArray();
+        resolve(hasTeluguVoice());
+      };
+      var onChanged = function () {
+        voicesLoaded = true;
+        finish();
+      };
+      if (typeof synth.addEventListener === 'function') {
+        try {
+          synth.addEventListener('voiceschanged', onChanged);
+        } catch (e) {}
+      } else if ('onvoiceschanged' in synth) {
+        var prev = synth.onvoiceschanged;
+        synth.onvoiceschanged = function () {
+          if (typeof prev === 'function') prev.apply(this, arguments);
+          onChanged();
+        };
+      }
+      timer = window.setTimeout(function () {
+        refreshVoicesArray();
+        if (!availableVoices.length) voicesLoaded = true;
+        finish();
+      }, waitMs);
+    });
+  }
+
   function getVoiceStatus(langCode) {
     var target = resolveTargetLocale(langCode);
     var base = target.split('-')[0];
@@ -176,6 +281,7 @@
       targetLang: target,
       baseLang: base,
       hasVoice: hasNative,
+      hasTeluguVoice: hasTeluguVoice(),
       isFallback: !hasNative && !!best,
       voicesCount: availableVoices.length,
       voicesLoaded: voicesLoaded || availableVoices.length > 0,
@@ -183,15 +289,16 @@
     };
   }
 
+  function showTeluguMissingVoiceBanner(forceShow) {
+    missingVoiceMessage = TELUGU_NO_VOICE_MSG;
+    updateFloatingBarUI('', forceShow !== false);
+  }
+
   function syncMissingVoiceWarning(showIfMissing) {
     var status = getVoiceStatus(selectedLang);
     if (status.baseLang === 'te' && !selectedVoiceURI && status.voicesLoaded && !status.hasVoice) {
       missingVoiceMessage = TELUGU_NO_VOICE_MSG;
-      if (showIfMissing) {
-        updateFloatingBarUI('', true);
-      } else {
-        updateFloatingBarUI('', false);
-      }
+      updateFloatingBarUI('', !!showIfMissing);
     } else if (missingVoiceMessage && (status.baseLang !== 'te' || status.hasVoice || !!selectedVoiceURI)) {
       missingVoiceMessage = '';
       updateFloatingBarUI('', false);
@@ -404,16 +511,25 @@
     }).join('');
 
     bar.innerHTML =
-      '<span class="cs-tts-status" id="csTtsStatus">🎧 Listen Mode Ready</span>' +
-      '<div class="cs-tts-controls">' +
-        '<button type="button" class="cs-tts-btn cs-tts-play" id="csTtsPlayBtn" title="Play">▶ Play</button>' +
-        '<button type="button" class="cs-tts-btn" id="csTtsPauseBtn" title="Pause or Resume" style="display:none;">⏸ Pause</button>' +
-        '<button type="button" class="cs-tts-btn cs-tts-stop" id="csTtsStopBtn" title="Stop" style="display:none;">⏹ Stop</button>' +
-        '<select class="cs-tts-select" id="csTtsSpeedSelect" aria-label="Speech speed" title="Speech speed">' +
-          speedOptionsHtml +
-        '</select>' +
-        '<select class="cs-tts-select" id="csTtsVoiceSelect" aria-label="Language and voice" title="Language / Voice"></select>' +
-        '<button type="button" class="cs-tts-btn cs-tts-close" id="csTtsCloseBtn" aria-label="Close TTS bar" title="Close">✕</button>' +
+      '<div class="cs-tts-edge-banner" id="csTtsEdgeBanner" role="alert" aria-live="polite" style="display:none;">' +
+        '<span class="cs-tts-edge-text" id="csTtsEdgeText"></span>' +
+        '<div class="cs-tts-edge-actions">' +
+          '<a class="cs-tts-btn cs-tts-edge-btn" id="csTtsOpenEdgeBtn" href="microsoft-edge:" title="Open this page in Microsoft Edge">Open in Edge</a>' +
+          '<button type="button" class="cs-tts-btn cs-tts-copy-btn" id="csTtsCopyUrlBtn" title="Copy current page URL">Copy URL</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cs-tts-main-row">' +
+        '<span class="cs-tts-status" id="csTtsStatus">🎧 Listen Mode Ready</span>' +
+        '<div class="cs-tts-controls">' +
+          '<button type="button" class="cs-tts-btn cs-tts-play" id="csTtsPlayBtn" title="Play">▶ Play</button>' +
+          '<button type="button" class="cs-tts-btn" id="csTtsPauseBtn" title="Pause or Resume" style="display:none;">⏸ Pause</button>' +
+          '<button type="button" class="cs-tts-btn cs-tts-stop" id="csTtsStopBtn" title="Stop" style="display:none;">⏹ Stop</button>' +
+          '<select class="cs-tts-select" id="csTtsSpeedSelect" aria-label="Speech speed" title="Speech speed">' +
+            speedOptionsHtml +
+          '</select>' +
+          '<select class="cs-tts-select" id="csTtsVoiceSelect" aria-label="Language and voice" title="Language / Voice"></select>' +
+          '<button type="button" class="cs-tts-btn cs-tts-close" id="csTtsCloseBtn" aria-label="Close TTS bar" title="Close">✕</button>' +
+        '</div>' +
       '</div>';
 
     document.body.appendChild(bar);
@@ -436,8 +552,8 @@
     LANG_OPTIONS.forEach(function (opt) {
       var el = document.createElement('option');
       el.value = 'lang:' + opt.value;
-      if (opt.value === 'te-IN' && (voicesLoaded || availableVoices.length > 0) && !hasVoiceForLang('te-IN')) {
-        el.textContent = opt.label + ' ⚠️ Not installed';
+      if (opt.value === 'te-IN' && (voicesLoaded || availableVoices.length > 0) && !hasTeluguVoice()) {
+        el.textContent = opt.label + ' ⚠️ Open in Edge';
       } else {
         el.textContent = opt.label;
       }
@@ -484,6 +600,20 @@
     var speedSelect = bar.querySelector('#csTtsSpeedSelect');
     var voiceSelect = bar.querySelector('#csTtsVoiceSelect');
     var closeBtn = bar.querySelector('#csTtsCloseBtn');
+    var openEdgeBtn = bar.querySelector('#csTtsOpenEdgeBtn');
+    var copyUrlBtn = bar.querySelector('#csTtsCopyUrlBtn');
+
+    if (openEdgeBtn) {
+      openEdgeBtn.addEventListener('click', function () {
+        openEdgeBtn.setAttribute('href', getEdgeLaunchUrl());
+      });
+    }
+
+    if (copyUrlBtn) {
+      copyUrlBtn.addEventListener('click', function () {
+        copyCurrentUrl(copyUrlBtn);
+      });
+    }
 
     if (playBtn) {
       playBtn.addEventListener('click', function () {
@@ -547,8 +677,10 @@
       closeBtn.addEventListener('click', function () {
         stopAllSpeech();
         bar.classList.remove('show');
+        bar.classList.remove('cs-tts-warn');
         if (document.body && document.body.classList) {
           document.body.classList.remove('cs-tts-bar-open');
+          document.body.classList.remove('cs-tts-warn-open');
         }
         if (document.documentElement && document.documentElement.style && document.documentElement.style.removeProperty) {
           document.documentElement.style.removeProperty('--cs-tts-bar-height');
@@ -560,13 +692,23 @@
   function syncFloatingBarBodyState(bar) {
     if (!document.body || !document.body.classList) return;
     var isShown = bar && bar.classList && bar.classList.contains('show');
+    var isWarn = bar && bar.classList && bar.classList.contains('cs-tts-warn');
     if (isShown) {
       document.body.classList.add('cs-tts-bar-open');
-      if (document.documentElement && document.documentElement.style && bar.offsetHeight) {
-        document.documentElement.style.setProperty('--cs-tts-bar-height', bar.offsetHeight + 'px');
+      if (isWarn) document.body.classList.add('cs-tts-warn-open');
+      else document.body.classList.remove('cs-tts-warn-open');
+      var setH = function () {
+        if (document.documentElement && document.documentElement.style && bar.offsetHeight) {
+          document.documentElement.style.setProperty('--cs-tts-bar-height', bar.offsetHeight + 'px');
+        }
+      };
+      setH();
+      if (typeof window.setTimeout === 'function') {
+        window.setTimeout(setH, 0);
       }
     } else {
       document.body.classList.remove('cs-tts-bar-open');
+      document.body.classList.remove('cs-tts-warn-open');
       if (document.documentElement && document.documentElement.style && document.documentElement.style.removeProperty) {
         document.documentElement.style.removeProperty('--cs-tts-bar-height');
       }
@@ -584,13 +726,36 @@
     var playBtn = bar.querySelector('#csTtsPlayBtn');
     var pauseBtn = bar.querySelector('#csTtsPauseBtn');
     var stopBtn = bar.querySelector('#csTtsStopBtn');
+    var edgeBanner = bar.querySelector('#csTtsEdgeBanner');
+    var edgeText = bar.querySelector('#csTtsEdgeText');
+    var openEdgeBtn = bar.querySelector('#csTtsOpenEdgeBtn');
 
     if (forceShow || isPlayingQueue || activeContainer) {
       bar.classList.add('show');
     }
-    syncFloatingBarBodyState(bar);
+
+    function hideEdgeBanner() {
+      if (edgeBanner) {
+        edgeBanner.style.display = 'none';
+        if (edgeBanner.classList) edgeBanner.classList.remove('show');
+      }
+    }
+
+    function showEdgeBanner(msg) {
+      if (openEdgeBtn) {
+        openEdgeBtn.setAttribute('href', getEdgeLaunchUrl());
+      }
+      if (edgeText) {
+        edgeText.textContent = msg;
+      }
+      if (edgeBanner) {
+        edgeBanner.style.display = 'flex';
+        if (edgeBanner.classList) edgeBanner.classList.add('show');
+      }
+    }
 
     if (!synth || !hasUtterance) {
+      hideEdgeBanner();
       if (statusEl) {
         statusEl.textContent = '⚠ TTS not supported';
         if (statusEl.classList) statusEl.classList.add('cs-tts-status-warn');
@@ -599,10 +764,12 @@
       if (playBtn) playBtn.disabled = true;
       if (pauseBtn) pauseBtn.style.display = 'none';
       if (stopBtn) stopBtn.style.display = 'none';
+      syncFloatingBarBodyState(bar);
       return;
     }
 
     if (isPlayingQueue) {
+      hideEdgeBanner();
       if (bar.classList) bar.classList.remove('cs-tts-warn');
       if (statusEl && statusEl.classList) statusEl.classList.remove('cs-tts-status-warn');
       if (playBtn) playBtn.style.display = 'none';
@@ -620,11 +787,13 @@
       if (stopBtn) stopBtn.style.display = 'none';
       if (missingVoiceMessage) {
         if (bar.classList) bar.classList.add('cs-tts-warn');
+        showEdgeBanner(missingVoiceMessage);
         if (statusEl) {
-          statusEl.textContent = missingVoiceMessage;
+          statusEl.textContent = '⚠️ తెలుగు వాయిస్ లేదు';
           if (statusEl.classList) statusEl.classList.add('cs-tts-status-warn');
         }
       } else {
+        hideEdgeBanner();
         if (bar.classList) bar.classList.remove('cs-tts-warn');
         if (statusEl) {
           statusEl.textContent = '🎧 Listen Mode Ready';
@@ -1032,7 +1201,7 @@
         return;
       }
 
-      if (!hasVoiceForLang('te-IN')) {
+      if (!hasTeluguVoice()) {
         missingVoiceMessage = TELUGU_NO_VOICE_MSG;
         try {
           if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
@@ -1040,6 +1209,7 @@
               detail: {
                 lang: 'te-IN',
                 message: TELUGU_NO_VOICE_MSG,
+                edgeUrl: getEdgeLaunchUrl(),
                 voiceStatus: getVoiceStatus('te-IN')
               }
             }));
@@ -1547,7 +1717,11 @@
   var api = {
     loadVoices: loadVoices,
     hasVoiceForLang: hasVoiceForLang,
+    hasTeluguVoice: hasTeluguVoice,
+    waitForTeluguVoice: waitForTeluguVoice,
     getVoiceStatus: getVoiceStatus,
+    getEdgeLaunchUrl: getEdgeLaunchUrl,
+    showTeluguMissingVoiceBanner: showTeluguMissingVoiceBanner,
     getBestVoice: getBestVoice,
     splitIntoMicroChunks: splitIntoMicroChunks,
     requestWakeLock: requestWakeLock,
