@@ -585,24 +585,52 @@
     });
   }
 
+  function emitStateEvent(action) {
+    try {
+      if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new window.CustomEvent('cs-tts-state', {
+          detail: {
+            action: action,
+            lang: selectedLang,
+            rate: selectedRate,
+            container: activeContainer
+          }
+        }));
+      }
+    } catch (e) {}
+  }
+
+  function pauseSpeech() {
+    if (!isPlayingQueue || isPausedQueue || !synth) return;
+    isPausedQueue = true;
+    try {
+      synth.cancel();
+    } catch (e) {}
+    releaseWakeLock();
+    updateFloatingBarUI();
+    emitStateEvent('pause');
+  }
+
+  function resumeSpeech() {
+    if (!isPlayingQueue || !isPausedQueue || !synth) return;
+    isPausedQueue = false;
+    requestWakeLock();
+    updateFloatingBarUI();
+    emitStateEvent('resume');
+    speakNextChunk(currentChunkIdx, sessionToken);
+  }
+
   function pauseResumeSpeech() {
     if (!isPlayingQueue || !synth) return;
     if (!isPausedQueue) {
-      isPausedQueue = true;
-      try {
-        synth.cancel();
-      } catch (e) {}
-      releaseWakeLock();
-      updateFloatingBarUI();
+      pauseSpeech();
     } else {
-      isPausedQueue = false;
-      requestWakeLock();
-      updateFloatingBarUI();
-      speakNextChunk(currentChunkIdx, sessionToken);
+      resumeSpeech();
     }
   }
 
-  function stopAllSpeech() {
+  function stopAllSpeech(silent) {
+    var wasPlaying = isPlayingQueue;
     sessionToken++;
     isPlayingQueue = false;
     isPausedQueue = false;
@@ -626,6 +654,9 @@
     activeIframeWindow = null;
 
     updateFloatingBarUI();
+    if (!silent && wasPlaying) {
+      emitStateEvent('stop');
+    }
   }
 
   function playTextQueue(chunks, startIndex) {
@@ -638,7 +669,7 @@
     var savedIframeWin = activeIframeWindow;
     var savedContainer = activeContainer;
 
-    stopAllSpeech();
+    stopAllSpeech(true);
 
     activeIframeDomId = savedIframeId;
     activeIframeWindow = savedIframeWin;
@@ -665,6 +696,7 @@
 
     requestWakeLock();
     updateFloatingBarUI('', true);
+    emitStateEvent('play');
     speakNextChunk(0, myToken);
   }
 
@@ -734,6 +766,16 @@
 
     utterance.onerror = function (err) {
       var code = err && err.error ? err.error : '';
+      if (code === 'not-allowed') {
+        try {
+          if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new window.CustomEvent('cs-tts-autoplay-blocked', {
+              detail: { code: code, text: text }
+            }));
+          }
+        } catch (e) {}
+        return;
+      }
       if (code !== 'interrupted' && code !== 'canceled') {
         if (token === sessionToken && isPlayingQueue && !isPausedQueue) {
           window.setTimeout(function () {
@@ -904,6 +946,62 @@
     init();
   }
 
+  function setLanguage(lang) {
+    if (!lang) return;
+    selectedVoiceURI = '';
+    selectedLang = String(lang);
+    writeStorage(STORAGE_VOICE_KEY, '');
+    writeStorage(STORAGE_LANG_KEY, selectedLang);
+    var voiceSelect = document.getElementById('csTtsVoiceSelect');
+    if (voiceSelect) {
+      populateVoiceSelect();
+    }
+  }
+
+  function setRate(rate) {
+    var nextRate = parseFloat(rate);
+    if (isNaN(nextRate) || nextRate < 0.5 || nextRate > 2.5) return;
+    selectedRate = nextRate;
+    writeStorage(STORAGE_RATE_KEY, selectedRate);
+    var speedSelect = document.getElementById('csTtsSpeedSelect');
+    if (speedSelect) {
+      var matched = false;
+      for (var i = 0; i < speedSelect.options.length; i++) {
+        if (Math.abs(parseFloat(speedSelect.options[i].value) - selectedRate) < 0.01) {
+          speedSelect.selectedIndex = i;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        var opt = document.createElement('option');
+        opt.value = String(selectedRate);
+        opt.textContent = selectedRate + 'x';
+        speedSelect.appendChild(opt);
+        speedSelect.value = String(selectedRate);
+      }
+    }
+  }
+
+  function getState() {
+    return {
+      lang: selectedLang,
+      rate: selectedRate,
+      voiceURI: selectedVoiceURI,
+      isPlaying: isPlayingQueue,
+      isPaused: isPausedQueue,
+      activeContainer: activeContainer
+    };
+  }
+
+  function playContainer(container, opts) {
+    if (opts && opts.lang) setLanguage(opts.lang);
+    if (opts && opts.rate !== undefined) setRate(opts.rate);
+    if (container) {
+      playFromContainer(container, container);
+    }
+  }
+
   // ---------------------------------------------------------
   // 8. PUBLIC API EXPORTS
   // ---------------------------------------------------------
@@ -915,8 +1013,14 @@
     releaseWakeLock: releaseWakeLock,
     playTextQueue: playTextQueue,
     speakNextChunk: speakNextChunk,
+    pauseSpeech: pauseSpeech,
+    resumeSpeech: resumeSpeech,
     pauseResumeSpeech: pauseResumeSpeech,
     stopAllSpeech: stopAllSpeech,
+    setLanguage: setLanguage,
+    setRate: setRate,
+    getState: getState,
+    playContainer: playContainer,
     mountContainer: mountContainer,
     mountAll: mountAll,
     sendMessageToIframe: sendMessageToIframe
