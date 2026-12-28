@@ -255,7 +255,7 @@
   </script>
 
   <script>
-    // ============ 8 APPSC SUBJECT PALETTES (ALTERNATING LIGHT & DARK SHADES) ============
+    // ============ 9 APPSC SUBJECT PALETTES (ALTERNATING LIGHT & DARK SHADES) ============
     var SUBJECT_THEMES = {
       'History': {
         name: 'History',
@@ -304,6 +304,12 @@
         grad: 'linear-gradient(135deg,#dc2626,#b91c1c)',
         lightGrad: 'linear-gradient(135deg,#ef4444,#dc2626)',
         darkGrad:  'linear-gradient(135deg,#991b1b,#450a0a)'
+      },
+      'Indian Society': {
+        name: 'Indian Society (భారతీయ సమాజం)',
+        grad: 'linear-gradient(135deg,#0891b2,#0e7490)',
+        lightGrad: 'linear-gradient(135deg,#06b6d4,#0891b2)',
+        darkGrad:  'linear-gradient(135deg,#155e75,#083344)'
       }
     };
     var APPSC_SUBJECTS = Object.keys(SUBJECT_THEMES);
@@ -311,7 +317,9 @@
     var APPSC_STAGES = ['Prelims', 'Mains'];
 
     function mapKeyToSubject(raw) {
-      var k = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
+      var rawStr = String(raw || '');
+      var k = rawStr.toLowerCase().replace(/[^a-z]/g, '');
+      if (/భారతీయ\s*సమాజం|సమాజం/.test(rawStr) || k.indexOf('society') !== -1 || k.indexOf('social') !== -1 || k.indexOf('caste') !== -1 || k.indexOf('tribe') !== -1 || k.indexOf('tribal') !== -1 || k.indexOf('kinship') !== -1 || k.indexOf('marriage') !== -1 || k.indexOf('secular') !== -1 || k.indexOf('communal') !== -1 || k.indexOf('regionalism') !== -1) return 'Indian Society';
       if (k.indexOf('history') !== -1 || k.indexOf('culture') !== -1 || k.indexOf('freedom') !== -1 || k.indexOf('bifurcation') !== -1) return 'History';
       if (k.indexOf('polity') !== -1 || k.indexOf('governance') !== -1 || k.indexOf('constitution') !== -1 || k.indexOf('rights') !== -1 || k.indexOf('dpsp') !== -1 || k.indexOf('parliament') !== -1 || k.indexOf('judiciary') !== -1 || k.indexOf('ethics') !== -1) return 'India Polity';
       if (k.indexOf('econom') !== -1 || k.indexOf('agricultur') !== -1 || k.indexOf('industry') !== -1 || k.indexOf('budget') !== -1 || k.indexOf('poverty') !== -1 || k.indexOf('welfare') !== -1 || k.indexOf('planning') !== -1) return 'Economy';

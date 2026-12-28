@@ -21,13 +21,15 @@
   var hasUtterance = (typeof window.SpeechSynthesisUtterance !== 'undefined');
 
   var MOUNT_SELECTOR = '[data-theory="true"], .theory-section, .theory-content';
-  var BLOCK_SELECTOR = 'h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag';
-  var PARA_SELECTOR = 'p, li, h1, h2, h3, h4, .concept-rule, .deep-explanation';
+  var BLOCK_SELECTOR = 'h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag, .sdm-q';
+  var PARA_SELECTOR = 'p, li, h1, h2, h3, h4, .concept-rule, .deep-explanation, .sdm-q';
   var STORAGE_LANG_KEY = 'cs_tts_lang';
   var STORAGE_VOICE_KEY = 'cs_tts_voice';
   var STORAGE_RATE_KEY = 'cs_tts_rate';
+  var STORAGE_DELAY_KEY = 'cs_tts_sdm_delay';
 
   var DEFAULT_RATES = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
+  var SDM_DELAY_OPTIONS = [5, 7, 10];
   var LANG_OPTIONS = [
     { value: 'en-IN', label: 'English (IN)' },
     { value: 'en-US', label: 'English (US)' },
@@ -73,6 +75,12 @@
   var wakeLock = null;
   var sessionToken = 0;
 
+  var countdownTimer = null;
+  var countdownRemaining = 0;
+  var countdownNextIdx = -1;
+  var countdownCardEl = null;
+  var isCountingDown = false;
+
   var activeContainer = null;
   var activeBlock = null;
   var activeParagraphIndex = -1;
@@ -87,6 +95,10 @@
   var selectedRate = parseFloat(readStorage(STORAGE_RATE_KEY)) || 1.0;
   if (isNaN(selectedRate) || selectedRate < 0.5 || selectedRate > 2.5) {
     selectedRate = 1.0;
+  }
+  var selectedDelaySec = parseInt(readStorage(STORAGE_DELAY_KEY), 10);
+  if (SDM_DELAY_OPTIONS.indexOf(selectedDelaySec) === -1) {
+    selectedDelaySec = 7;
   }
 
   function readStorage(key) {
@@ -509,6 +521,10 @@
       var sel = (Math.abs(r - selectedRate) < 0.01) ? ' selected' : '';
       return '<option value="' + r + '"' + sel + '>' + r + 'x</option>';
     }).join('');
+    var delayOptionsHtml = SDM_DELAY_OPTIONS.map(function (sec) {
+      var sel = (sec === selectedDelaySec) ? ' selected' : '';
+      return '<option value="' + sec + '"' + sel + '>' + sec + 's pause</option>';
+    }).join('');
 
     bar.innerHTML =
       '<div class="cs-tts-edge-banner" id="csTtsEdgeBanner" role="alert" aria-live="polite" style="display:none;">' +
@@ -520,12 +536,16 @@
       '</div>' +
       '<div class="cs-tts-main-row">' +
         '<span class="cs-tts-status" id="csTtsStatus">🎧 Listen Mode Ready</span>' +
+        '<span class="cs-tts-countdown" id="csTtsCountdown" aria-live="polite" style="display:none;"></span>' +
         '<div class="cs-tts-controls">' +
           '<button type="button" class="cs-tts-btn cs-tts-play" id="csTtsPlayBtn" title="Play">▶ Play</button>' +
           '<button type="button" class="cs-tts-btn" id="csTtsPauseBtn" title="Pause or Resume" style="display:none;">⏸ Pause</button>' +
           '<button type="button" class="cs-tts-btn cs-tts-stop" id="csTtsStopBtn" title="Stop" style="display:none;">⏹ Stop</button>' +
           '<select class="cs-tts-select" id="csTtsSpeedSelect" aria-label="Speech speed" title="Speech speed">' +
             speedOptionsHtml +
+          '</select>' +
+          '<select class="cs-tts-select cs-tts-delay-select" id="csTtsDelaySelect" aria-label="Delay after question" title="Pause after each question">' +
+            delayOptionsHtml +
           '</select>' +
           '<select class="cs-tts-select" id="csTtsVoiceSelect" aria-label="Language and voice" title="Language / Voice"></select>' +
           '<button type="button" class="cs-tts-btn cs-tts-close" id="csTtsCloseBtn" aria-label="Close TTS bar" title="Close">✕</button>' +
@@ -598,10 +618,17 @@
     var pauseBtn = bar.querySelector('#csTtsPauseBtn');
     var stopBtn = bar.querySelector('#csTtsStopBtn');
     var speedSelect = bar.querySelector('#csTtsSpeedSelect');
+    var delaySelect = bar.querySelector('#csTtsDelaySelect');
     var voiceSelect = bar.querySelector('#csTtsVoiceSelect');
     var closeBtn = bar.querySelector('#csTtsCloseBtn');
     var openEdgeBtn = bar.querySelector('#csTtsOpenEdgeBtn');
     var copyUrlBtn = bar.querySelector('#csTtsCopyUrlBtn');
+
+    if (delaySelect) {
+      delaySelect.addEventListener('change', function () {
+        setQuestionDelay(parseInt(delaySelect.value, 10));
+      });
+    }
 
     if (openEdgeBtn) {
       openEdgeBtn.addEventListener('click', function () {
@@ -961,9 +988,100 @@
     } catch (e) {}
   }
 
+  function clearSdmCountdownUI() {
+    var badge = document.getElementById('csTtsCountdown');
+    if (badge) {
+      if (badge.style) badge.style.display = 'none';
+      badge.textContent = '';
+    }
+    if (document.querySelectorAll) {
+      var pills = document.querySelectorAll('.sdm-countdown');
+      for (var i = 0; i < pills.length; i++) {
+        if (pills[i].parentNode && typeof pills[i].parentNode.removeChild === 'function') {
+          pills[i].parentNode.removeChild(pills[i]);
+        }
+      }
+    }
+  }
+
+  function clearSdmCountdown() {
+    if (countdownTimer !== null) {
+      try { window.clearInterval(countdownTimer); } catch (e) {}
+      countdownTimer = null;
+    }
+    isCountingDown = false;
+    countdownRemaining = 0;
+    countdownNextIdx = -1;
+    countdownCardEl = null;
+    clearSdmCountdownUI();
+  }
+
+  function renderSdmCountdown(remainingSec, cardEl) {
+    var badge = document.getElementById('csTtsCountdown');
+    if (badge) {
+      badge.textContent = '⏳ ' + remainingSec + 's → Next';
+      if (badge.style) badge.style.display = 'inline-flex';
+    }
+    var statusEl = document.getElementById('csTtsStatus');
+    if (statusEl) {
+      statusEl.textContent = '⏳ Next question in ' + remainingSec + 's...';
+    }
+    if (cardEl) {
+      var host = (cardEl.closest && cardEl.closest('.sdm-qa-item')) || cardEl;
+      if (host && host.querySelector) {
+        var pill = host.querySelector('.sdm-countdown');
+        if (!pill && document.createElement) {
+          pill = document.createElement('span');
+          pill.className = 'sdm-countdown notranslate';
+          pill.setAttribute('translate', 'no');
+          if (typeof host.appendChild === 'function') {
+            host.appendChild(pill);
+          }
+        }
+        if (pill) {
+          pill.textContent = 'Next in ' + remainingSec + 's';
+        }
+      }
+    }
+  }
+
+  function startSdmCountdown(nextIdx, token, delaySec, cardEl) {
+    var waitSec = (typeof delaySec === 'number' && delaySec > 0) ? Math.ceil(delaySec) : selectedDelaySec;
+    if (countdownTimer !== null) {
+      try { window.clearInterval(countdownTimer); } catch (e) {}
+      countdownTimer = null;
+    }
+    isCountingDown = true;
+    countdownRemaining = waitSec;
+    countdownNextIdx = nextIdx;
+    countdownCardEl = cardEl || null;
+    renderSdmCountdown(countdownRemaining, countdownCardEl);
+
+    countdownTimer = window.setInterval(function () {
+      if (token !== sessionToken || !isPlayingQueue || isPausedQueue) {
+        if (countdownTimer !== null) {
+          try { window.clearInterval(countdownTimer); } catch (e) {}
+          countdownTimer = null;
+        }
+        return;
+      }
+      countdownRemaining -= 1;
+      if (countdownRemaining <= 0) {
+        clearSdmCountdown();
+        speakNextChunk(nextIdx, token);
+        return;
+      }
+      renderSdmCountdown(countdownRemaining, countdownCardEl);
+    }, 1000);
+  }
+
   function pauseSpeech() {
     if (!isPlayingQueue || isPausedQueue || !synth) return;
     isPausedQueue = true;
+    if (countdownTimer !== null) {
+      try { window.clearInterval(countdownTimer); } catch (e) {}
+      countdownTimer = null;
+    }
     try {
       synth.cancel();
     } catch (e) {}
@@ -978,6 +1096,10 @@
     requestWakeLock();
     updateFloatingBarUI();
     emitStateEvent('resume');
+    if (isCountingDown && countdownRemaining > 0 && countdownNextIdx >= 0) {
+      startSdmCountdown(countdownNextIdx, sessionToken, countdownRemaining, countdownCardEl);
+      return;
+    }
     speakNextChunk(currentChunkIdx, sessionToken);
   }
 
@@ -995,6 +1117,7 @@
     var prevParagraphIndex = activeParagraphIndex;
     var prevParagraphText = activeParagraphText;
     sessionToken++;
+    clearSdmCountdown();
     isPlayingQueue = false;
     isPausedQueue = false;
     ttsQueue = [];
@@ -1144,6 +1267,7 @@
     updateFloatingBarUI(text, true);
 
     if (item && item.el && item.box) {
+      ensureSdmPageVisibleForElement(item.box, item.el);
       activeBlock = item.el;
       item.box.classList.add('tts-reading-now');
       item.box.querySelectorAll('.tts-hl').forEach(function (n) {
@@ -1238,6 +1362,11 @@
 
     utterance.onend = function () {
       if (token === sessionToken && isPlayingQueue && !isPausedQueue) {
+        var nextItem = ttsQueue[idx + 1];
+        if (item && item.isSdmQuestion && nextItem && nextItem.el !== item.el) {
+          startSdmCountdown(idx + 1, token, selectedDelaySec, item.el);
+          return;
+        }
         window.setTimeout(function () {
           speakNextChunk(idx + 1, token);
         }, 40);
@@ -1271,12 +1400,215 @@
   // ---------------------------------------------------------
   // 7. DOM EXTRACTION & AUTO-MOUNT
   // ---------------------------------------------------------
+  function isInsideSdmAnswer(el) {
+    return !!(el && el.closest && el.closest('.sdm-a'));
+  }
+
+  function isInsideSdmChrome(el) {
+    return !!(el && el.closest && (el.closest('.sdm-pager') || el.closest('.sdm-countdown') || el.closest('.sdm-reveal-btn')));
+  }
+
+  function isSdmQuestionEl(el) {
+    if (!el) return false;
+    if (el.matches && el.matches('.sdm-q')) return true;
+    return !!(el.closest && el.closest('.sdm-q'));
+  }
+
+  function getSdmPages(container) {
+    if (!container || !container.querySelectorAll) return [];
+    var raw = Array.prototype.slice.call(container.querySelectorAll('.sdm-page'));
+    return raw.filter(function (page) {
+      return !page.closest || !MOUNT_SELECTOR || page.closest(MOUNT_SELECTOR) === container;
+    });
+  }
+
+  function setSdmPage(container, pageIndex) {
+    var pages = getSdmPages(container);
+    if (!pages.length) return -1;
+    var targetIdx = Math.max(0, Math.min(pages.length - 1, parseInt(pageIndex, 10) || 0));
+    for (var i = 0; i < pages.length; i++) {
+      var active = (i === targetIdx);
+      if (pages[i].classList) {
+        if (active) pages[i].classList.add('sdm-page-active');
+        else pages[i].classList.remove('sdm-page-active');
+      }
+      if (typeof pages[i].setAttribute === 'function') {
+        pages[i].setAttribute('aria-hidden', active ? 'false' : 'true');
+      }
+    }
+    if (typeof container.setAttribute === 'function') {
+      container.setAttribute('data-sdm-page-index', String(targetIdx));
+    }
+    var pager = container.querySelector ? container.querySelector('.sdm-pager') : null;
+    if (pager) {
+      var info = pager.querySelector('.sdm-pager-info');
+      if (info) info.textContent = 'Page ' + (targetIdx + 1) + ' of ' + pages.length;
+      var prevBtn = pager.querySelector('.sdm-prev-btn');
+      var nextBtn = pager.querySelector('.sdm-next-btn');
+      if (prevBtn) prevBtn.disabled = (targetIdx === 0);
+      if (nextBtn) nextBtn.disabled = (targetIdx === pages.length - 1);
+    }
+    try {
+      if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new window.CustomEvent('cs-sdm-page', {
+          detail: { container: container, pageIndex: targetIdx, totalPages: pages.length }
+        }));
+      }
+    } catch (e) {}
+    return targetIdx;
+  }
+
+  function ensureSdmPageVisibleForElement(container, el) {
+    if (!container || !el || !el.closest) return;
+    var page = el.closest('.sdm-page');
+    if (!page) return;
+    var pages = getSdmPages(container);
+    var idx = pages.indexOf(page);
+    if (idx >= 0) {
+      var cur = parseInt(container.getAttribute ? (container.getAttribute('data-sdm-page-index') || '0') : '0', 10) || 0;
+      if (cur !== idx || (page.classList && !page.classList.contains('sdm-page-active'))) {
+        setSdmPage(container, idx);
+      }
+    }
+  }
+
+  function mountSdmPager(container) {
+    var pages = getSdmPages(container);
+    if (!pages.length) return false;
+    var existing = container.querySelector ? container.querySelector('.sdm-pager') : null;
+    if (container.getAttribute('data-sdm-pager-mounted') === '1' || existing) {
+      var saved = parseInt(container.getAttribute('data-sdm-page-index') || '0', 10) || 0;
+      setSdmPage(container, saved);
+      return false;
+    }
+
+    container.setAttribute('data-sdm-pager-mounted', '1');
+    var pager = document.createElement('div');
+    pager.className = 'sdm-pager notranslate';
+    pager.setAttribute('translate', 'no');
+    pager.setAttribute('role', 'navigation');
+    pager.setAttribute('aria-label', 'Card pagination');
+
+    var prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'sdm-pager-btn sdm-prev-btn';
+    prevBtn.textContent = '← Prev';
+    prevBtn.setAttribute('aria-label', 'Previous page');
+
+    var info = document.createElement('span');
+    info.className = 'sdm-pager-info';
+    info.setAttribute('aria-live', 'polite');
+
+    var nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'sdm-pager-btn sdm-next-btn';
+    nextBtn.textContent = 'Next →';
+    nextBtn.setAttribute('aria-label', 'Next page');
+
+    prevBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var cur = parseInt(container.getAttribute('data-sdm-page-index') || '0', 10) || 0;
+      setSdmPage(container, cur - 1);
+    });
+    nextBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var cur = parseInt(container.getAttribute('data-sdm-page-index') || '0', 10) || 0;
+      setSdmPage(container, cur + 1);
+    });
+
+    pager.appendChild(prevBtn);
+    pager.appendChild(info);
+    pager.appendChild(nextBtn);
+
+    var firstPage = pages[0];
+    if (firstPage && firstPage.parentNode && typeof firstPage.parentNode.insertBefore === 'function') {
+      firstPage.parentNode.insertBefore(pager, firstPage);
+    } else if (typeof container.appendChild === 'function') {
+      container.appendChild(pager);
+    }
+    setSdmPage(container, 0);
+    return true;
+  }
+
+  function mountSdmQaItem(qaItem) {
+    if (!qaItem || qaItem.nodeType !== 1) return false;
+    var ans = qaItem.querySelector ? qaItem.querySelector('.sdm-a') : null;
+    if (!ans) return false;
+
+    var isRevealed = !!(qaItem.classList && qaItem.classList.contains('sdm-revealed'));
+    if (qaItem.getAttribute('data-sdm-qa-mounted') !== '1') {
+      qaItem.setAttribute('data-sdm-qa-mounted', '1');
+      if (!isRevealed) {
+        if (ans.classList) ans.classList.add('sdm-a-hidden');
+        if (typeof ans.setAttribute === 'function') ans.setAttribute('aria-hidden', 'true');
+      } else {
+        if (ans.classList) ans.classList.remove('sdm-a-hidden');
+        if (typeof ans.setAttribute === 'function') ans.setAttribute('aria-hidden', 'false');
+      }
+    }
+
+    var btn = qaItem.querySelector ? qaItem.querySelector('.sdm-reveal-btn') : null;
+    var created = false;
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sdm-reveal-btn notranslate';
+      btn.setAttribute('translate', 'no');
+      if (ans.parentNode && typeof ans.parentNode.insertBefore === 'function') {
+        ans.parentNode.insertBefore(btn, ans);
+      } else if (typeof qaItem.appendChild === 'function') {
+        qaItem.appendChild(btn);
+      }
+      created = true;
+    }
+
+    btn.textContent = isRevealed ? 'Hide Answer' : 'Show Answer';
+    btn.setAttribute('aria-expanded', isRevealed ? 'true' : 'false');
+
+    if (btn.getAttribute('data-sdm-btn-bound') !== '1') {
+      btn.setAttribute('data-sdm-btn-bound', '1');
+      btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var hidden = ans.classList && ans.classList.contains('sdm-a-hidden');
+        if (hidden) {
+          ans.classList.remove('sdm-a-hidden');
+          ans.setAttribute('aria-hidden', 'false');
+          if (qaItem.classList) qaItem.classList.add('sdm-revealed');
+          btn.textContent = 'Hide Answer';
+          btn.setAttribute('aria-expanded', 'true');
+        } else {
+          if (ans.classList) ans.classList.add('sdm-a-hidden');
+          ans.setAttribute('aria-hidden', 'true');
+          if (qaItem.classList) qaItem.classList.remove('sdm-revealed');
+          btn.textContent = 'Show Answer';
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+    return created;
+  }
+
+  function mountSdmControls(container) {
+    if (!container || container.nodeType !== 1 || !container.querySelectorAll) return false;
+    var pagerMounted = mountSdmPager(container);
+    var qaItems = container.querySelectorAll('.sdm-qa-item');
+    var qaMountedCount = 0;
+    for (var i = 0; i < qaItems.length; i++) {
+      if (qaItems[i].closest && qaItems[i].closest(MOUNT_SELECTOR) !== container) continue;
+      if (mountSdmQaItem(qaItems[i])) qaMountedCount++;
+    }
+    return pagerMounted || qaMountedCount > 0;
+  }
+
   function getCleanBlockText(el) {
-    if (!el) return '';
+    if (!el || isInsideSdmAnswer(el)) return '';
     if (typeof el.cloneNode === 'function') {
       var clone = el.cloneNode(true);
       if (clone.querySelectorAll) {
-        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, button, script, style').forEach(function (node) {
+        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-a, .sdm-reveal-btn, .sdm-countdown, .sdm-pager, button, script, style').forEach(function (node) {
           node.remove();
         });
       }
@@ -1289,14 +1621,19 @@
     var raw = Array.prototype.slice.call(container.querySelectorAll(BLOCK_SELECTOR));
     var blocks = raw.filter(function (el) {
       if (el.closest && (el.closest('.cs-tts-mount-bar') || el.closest('#floatingTtsBar'))) return false;
+      if (isInsideSdmAnswer(el) || isInsideSdmChrome(el)) return false;
       if (el.closest && el.closest(MOUNT_SELECTOR) !== container) return false;
-      // Avoid double-reading wrapper blocks whose child blocks are also matched
-      if (el.querySelector && el.querySelector(BLOCK_SELECTOR)) {
+      // If inside an .sdm-q card, read the .sdm-q container itself rather than its inner children
+      var ownerQ = el.closest ? el.closest('.sdm-q') : null;
+      if (ownerQ && ownerQ !== el) return false;
+      // Avoid double-reading wrapper blocks whose child blocks are also matched (except .sdm-q itself)
+      var isSelfSdmQ = el.matches && el.matches('.sdm-q');
+      if (!isSelfSdmQ && el.querySelector && el.querySelector(BLOCK_SELECTOR)) {
         return false;
       }
       return getCleanBlockText(el).length > 0;
     });
-    if (!blocks.length && getCleanBlockText(container).length > 0) {
+    if (!blocks.length && !(container.querySelector && container.querySelector('.sdm-qa-item')) && getCleanBlockText(container).length > 0) {
       blocks = [container];
     }
     return blocks;
@@ -1360,6 +1697,7 @@
     }
     if (!targetEl) return null;
 
+    ensureSdmPageVisibleForElement(container, targetEl);
     container.classList.add('cs-tts-active-box');
     container.classList.add('tts-reading-now');
     container.querySelectorAll('.tts-hl').forEach(function (n) {
@@ -1396,12 +1734,21 @@
     var chunks = [];
     for (var i = startIdx; i < blocks.length; i++) {
       var block = blocks[i];
+      if (isInsideSdmAnswer(block)) continue;
       var text = getCleanBlockText(block);
       if (!text) continue;
 
+      var isSdmQ = isSdmQuestionEl(block) || !!(block.closest && block.closest('.sdm-qa-item') && !isInsideSdmAnswer(block));
       var micro = splitIntoMicroChunks(text, getChunkLimitForLang(selectedLang, text));
       micro.forEach(function (mc) {
-        chunks.push({ text: mc, el: block, box: container, paragraphIndex: i, paragraphText: text });
+        chunks.push({
+          text: mc,
+          el: block,
+          box: container,
+          paragraphIndex: i,
+          paragraphText: text,
+          isSdmQuestion: isSdmQ
+        });
       });
     }
 
@@ -1416,6 +1763,9 @@
     if (!block.matches || !block.matches(PARA_SELECTOR)) return false;
     if (block.getAttribute('data-tts-mounted') === '1') return false;
     if (block.closest && (block.closest('.cs-tts-mount-bar') || block.closest('#floatingTtsBar'))) return false;
+    if (isInsideSdmAnswer(block) || isInsideSdmChrome(block)) return false;
+    var ownerQ = block.closest ? block.closest('.sdm-q') : null;
+    if (ownerQ && ownerQ !== block) return false;
     var owner = container || (block.closest ? block.closest(MOUNT_SELECTOR) : null);
     if (!owner) return false;
     if (block.closest && block.closest(MOUNT_SELECTOR) !== owner) return false;
@@ -1513,8 +1863,9 @@
       mountedHeader = true;
     }
 
+    var mountedSdm = mountSdmControls(el);
     var mountedParas = mountParagraphButtons(el);
-    return mountedHeader || mountedParas > 0;
+    return mountedHeader || mountedSdm || mountedParas > 0;
   }
 
   function mountAll(root) {
@@ -1530,10 +1881,11 @@
       if (mountContainer(targets[i])) mountedCount++;
     }
 
-    // Also handle lazy-loaded paragraphs injected inside an already-mounted theory container
+    // Also handle lazy-loaded paragraphs / Split Dual-Mode cards injected inside an already-mounted theory container
     if (root && root.nodeType === 1 && root.closest) {
       var owner = root.closest(MOUNT_SELECTOR);
       if (owner) {
+        if (mountSdmControls(owner)) mountedCount++;
         if (root.matches && root.matches(PARA_SELECTOR)) {
           if (mountParagraphButton(root, owner)) mountedCount++;
         }
@@ -1558,7 +1910,13 @@
           var node = added[j];
           if (!node || node.nodeType !== 1) continue;
           if (node.id === 'floatingTtsBar') continue;
-          if (node.classList && (node.classList.contains('cs-tts-mount-bar') || node.classList.contains('cs-tts-para-btn'))) {
+          if (node.classList && (
+            node.classList.contains('cs-tts-mount-bar') ||
+            node.classList.contains('cs-tts-para-btn') ||
+            node.classList.contains('sdm-pager') ||
+            node.classList.contains('sdm-reveal-btn') ||
+            node.classList.contains('sdm-countdown')
+          )) {
             continue;
           }
           mountAll(node);
@@ -1569,15 +1927,24 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Click-to-read inside currently active theory container
+  // Click-to-read inside currently active theory container (never read .sdm-a!)
   document.addEventListener('click', function (e) {
     if (!activeContainer || !isPlayingQueue) return;
-    if (e.target.closest('#floatingTtsBar') || e.target.closest('.cs-tts-mount-bar') || e.target.closest('.cs-tts-para-btn') || e.target.closest('button, a, input, select, textarea')) {
+    if (
+      e.target.closest('#floatingTtsBar') ||
+      e.target.closest('.cs-tts-mount-bar') ||
+      e.target.closest('.cs-tts-para-btn') ||
+      e.target.closest('.sdm-pager') ||
+      e.target.closest('.sdm-reveal-btn') ||
+      e.target.closest('.sdm-countdown') ||
+      e.target.closest('.sdm-a') ||
+      e.target.closest('button, a, input, select, textarea')
+    ) {
       return;
     }
     if (!activeContainer.contains(e.target)) return;
     var targetBlock = e.target.closest(BLOCK_SELECTOR);
-    if (targetBlock) {
+    if (targetBlock && !isInsideSdmAnswer(targetBlock)) {
       playFromContainer(activeContainer, targetBlock);
     }
   });
@@ -1673,11 +2040,26 @@
     }
   }
 
+  function setQuestionDelay(seconds) {
+    var sec = parseInt(seconds, 10);
+    if (SDM_DELAY_OPTIONS.indexOf(sec) === -1) return selectedDelaySec;
+    selectedDelaySec = sec;
+    writeStorage(STORAGE_DELAY_KEY, String(sec));
+    var delaySelect = document.getElementById('csTtsDelaySelect');
+    if (delaySelect && String(delaySelect.value) !== String(sec)) {
+      delaySelect.value = String(sec);
+    }
+    return selectedDelaySec;
+  }
+
   function getState() {
     var voiceStatus = getVoiceStatus(selectedLang);
     return {
       lang: selectedLang,
       rate: selectedRate,
+      questionDelaySec: selectedDelaySec,
+      isCountingDown: isCountingDown,
+      countdownRemaining: countdownRemaining,
       voiceURI: selectedVoiceURI,
       hasVoice: voiceStatus.hasVoice,
       voiceStatus: voiceStatus,
@@ -1696,6 +2078,7 @@
   function playContainer(container, opts) {
     if (opts && opts.lang) setLanguage(opts.lang);
     if (opts && opts.rate !== undefined) setRate(opts.rate);
+    if (opts && opts.questionDelaySec !== undefined) setQuestionDelay(opts.questionDelaySec);
     if (container) {
       var startEl = (opts && opts.startEl) ? opts.startEl : null;
       if (!startEl && opts) {
@@ -1734,6 +2117,9 @@
     stopAllSpeech: stopAllSpeech,
     setLanguage: setLanguage,
     setRate: setRate,
+    setQuestionDelay: setQuestionDelay,
+    setSdmPage: setSdmPage,
+    mountSdmControls: mountSdmControls,
     getState: getState,
     extractBlocks: extractBlocks,
     getParagraphIndex: getParagraphIndex,
