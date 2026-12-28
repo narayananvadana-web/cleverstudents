@@ -67,6 +67,8 @@
 
   var activeContainer = null;
   var activeBlock = null;
+  var activeParagraphIndex = -1;
+  var activeParagraphText = '';
   var lastContainer = null;
   var activeIframeDomId = null;
   var activeIframeWindow = null;
@@ -618,7 +620,9 @@
             lang: selectedLang,
             rate: selectedRate,
             container: activeContainer,
-            block: activeBlock
+            block: activeBlock,
+            paragraphIndex: activeParagraphIndex,
+            paragraphText: activeParagraphText
           }
         }));
       }
@@ -656,12 +660,16 @@
 
   function stopAllSpeech(silent) {
     var wasPlaying = isPlayingQueue;
+    var prevParagraphIndex = activeParagraphIndex;
+    var prevParagraphText = activeParagraphText;
     sessionToken++;
     isPlayingQueue = false;
     isPausedQueue = false;
     ttsQueue = [];
     currentChunkIdx = 0;
     activeBlock = null;
+    activeParagraphIndex = -1;
+    activeParagraphText = '';
     window._activeUtterance = null;
 
     if (synth) {
@@ -681,7 +689,11 @@
 
     updateFloatingBarUI();
     if (!silent && wasPlaying) {
+      activeParagraphIndex = prevParagraphIndex;
+      activeParagraphText = prevParagraphText;
       emitStateEvent('stop');
+      activeParagraphIndex = -1;
+      activeParagraphText = '';
     }
   }
 
@@ -695,6 +707,8 @@
     var savedIframeWin = activeIframeWindow;
     var savedContainer = activeContainer;
     var savedBlock = activeBlock;
+    var savedParaIdx = activeParagraphIndex;
+    var savedParaText = activeParagraphText;
 
     stopAllSpeech(true);
 
@@ -702,11 +716,27 @@
     activeIframeWindow = savedIframeWin;
     activeContainer = savedContainer;
     activeBlock = savedBlock;
+    activeParagraphIndex = savedParaIdx;
+    activeParagraphText = savedParaText;
 
     var list = Array.isArray(chunks) ? chunks : [];
     var offset = (typeof startIndex === 'number' && startIndex > 0) ? startIndex : 0;
     ttsQueue = list.slice(offset);
     if (!ttsQueue.length) return;
+
+    var firstItem = ttsQueue[0];
+    if (firstItem && typeof firstItem === 'object') {
+      if (typeof firstItem.paragraphIndex === 'number' && firstItem.paragraphIndex >= 0) {
+        activeParagraphIndex = firstItem.paragraphIndex;
+      } else if (typeof firstItem.blockIndex === 'number' && firstItem.blockIndex >= 0) {
+        activeParagraphIndex = firstItem.blockIndex;
+      }
+      if (firstItem.paragraphText) {
+        activeParagraphText = String(firstItem.paragraphText);
+      } else if (!activeParagraphText && firstItem.text) {
+        activeParagraphText = String(firstItem.text);
+      }
+    }
 
     isPlayingQueue = true;
     isPausedQueue = false;
@@ -745,6 +775,32 @@
     if (!String(text).trim()) {
       speakNextChunk(idx + 1, token);
       return;
+    }
+
+    if (item && typeof item === 'object') {
+      var nextIdx = (typeof item.paragraphIndex === 'number' && item.paragraphIndex >= 0)
+        ? item.paragraphIndex
+        : ((typeof item.blockIndex === 'number' && item.blockIndex >= 0) ? item.blockIndex : activeParagraphIndex);
+      var changedPara = (nextIdx !== activeParagraphIndex && nextIdx >= 0);
+      if (nextIdx >= 0) activeParagraphIndex = nextIdx;
+      if (item.paragraphText) activeParagraphText = String(item.paragraphText);
+      else if (changedPara) activeParagraphText = String(text);
+      if (changedPara) {
+        try {
+          if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new window.CustomEvent('cs-tts-progress', {
+              detail: {
+                container: activeContainer,
+                block: item.el || activeBlock,
+                paragraphIndex: activeParagraphIndex,
+                paragraphText: activeParagraphText,
+                lang: selectedLang,
+                rate: selectedRate
+              }
+            }));
+          }
+        } catch (e) {}
+      }
     }
 
     updateFloatingBarUI(text, true);
@@ -858,6 +914,80 @@
     return blocks;
   }
 
+  function resolveBlockIndex(container, targetEl) {
+    if (!container || !targetEl) return -1;
+    var blocks = extractBlocks(container);
+    if (targetEl === container) return blocks.length ? 0 : -1;
+    for (var k = 0; k < blocks.length; k++) {
+      if (blocks[k] === targetEl || (targetEl.contains && targetEl.contains(blocks[k]))) {
+        return k;
+      }
+    }
+    if (targetEl.matches && targetEl.matches(BLOCK_SELECTOR)) {
+      return blocks.indexOf(targetEl);
+    }
+    if (targetEl.querySelector) {
+      var inner = targetEl.querySelector(BLOCK_SELECTOR);
+      if (inner) return blocks.indexOf(inner);
+    }
+    return -1;
+  }
+
+  function getParagraphIndex(container, block) {
+    return resolveBlockIndex(container, block);
+  }
+
+  function getBlockAtIndex(container, index) {
+    if (!container || typeof index !== 'number' || index < 0) return null;
+    var blocks = extractBlocks(container);
+    return (index < blocks.length) ? blocks[index] : null;
+  }
+
+  function findBlockByText(container, text) {
+    if (!container || !text) return -1;
+    var needle = String(text).replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!needle) return -1;
+    var sample = needle.slice(0, 60);
+    var blocks = extractBlocks(container);
+    for (var i = 0; i < blocks.length; i++) {
+      var hay = getCleanBlockText(blocks[i]).toLowerCase();
+      if (hay && (hay === needle || hay.indexOf(sample) === 0 || hay.indexOf(sample) !== -1 || needle.indexOf(hay.slice(0, 60)) === 0)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function highlightBlock(container, blockOrIndex) {
+    if (!container) return null;
+    var blocks = extractBlocks(container);
+    var targetEl = null;
+    var targetIdx = -1;
+    if (typeof blockOrIndex === 'number') {
+      targetIdx = blockOrIndex;
+      targetEl = (blockOrIndex >= 0 && blockOrIndex < blocks.length) ? blocks[blockOrIndex] : null;
+    } else if (blockOrIndex && blockOrIndex.nodeType === 1) {
+      targetIdx = resolveBlockIndex(container, blockOrIndex);
+      targetEl = (targetIdx >= 0) ? blocks[targetIdx] : blockOrIndex;
+    }
+    if (!targetEl) return null;
+
+    container.classList.add('cs-tts-active-box');
+    container.classList.add('tts-reading-now');
+    container.querySelectorAll('.tts-hl').forEach(function (n) {
+      n.classList.remove('tts-hl');
+    });
+    targetEl.classList.add('tts-hl');
+    activeContainer = container;
+    activeBlock = targetEl;
+    activeParagraphIndex = targetIdx >= 0 ? targetIdx : 0;
+    activeParagraphText = getCleanBlockText(targetEl);
+    try {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (e) {}
+    return targetEl;
+  }
+
   function playFromContainer(container, startEl) {
     if (!container) return;
     activeContainer = container;
@@ -866,22 +996,14 @@
     activeIframeWindow = null;
 
     var blocks = extractBlocks(container);
-    var firstBlock = null;
+    var startIdx = 0;
     if (startEl && startEl !== container) {
-      for (var k = 0; k < blocks.length; k++) {
-        if (blocks[k] === startEl || (startEl.contains && startEl.contains(blocks[k]))) {
-          firstBlock = blocks[k];
-          break;
-        }
-      }
-      if (!firstBlock && startEl.matches && startEl.matches(BLOCK_SELECTOR)) {
-        firstBlock = startEl;
-      } else if (!firstBlock && startEl.querySelector) {
-        firstBlock = startEl.querySelector(BLOCK_SELECTOR);
-      }
+      var foundIdx = resolveBlockIndex(container, startEl);
+      if (foundIdx >= 0) startIdx = foundIdx;
     }
-    var startIdx = firstBlock ? Math.max(0, blocks.indexOf(firstBlock)) : 0;
-    activeBlock = blocks[startIdx] || firstBlock || null;
+    activeBlock = blocks[startIdx] || null;
+    activeParagraphIndex = blocks.length ? startIdx : -1;
+    activeParagraphText = activeBlock ? getCleanBlockText(activeBlock) : '';
 
     var chunks = [];
     for (var i = startIdx; i < blocks.length; i++) {
@@ -891,7 +1013,7 @@
 
       var micro = splitIntoMicroChunks(text, 120);
       micro.forEach(function (mc) {
-        chunks.push({ text: mc, el: block, box: container });
+        chunks.push({ text: mc, el: block, box: container, paragraphIndex: i, paragraphText: text });
       });
     }
 
@@ -1143,7 +1265,9 @@
       isPlaying: isPlayingQueue,
       isPaused: isPausedQueue,
       activeContainer: activeContainer,
-      activeBlock: activeBlock
+      activeBlock: activeBlock,
+      paragraphIndex: activeParagraphIndex,
+      paragraphText: activeParagraphText
     };
   }
 
@@ -1151,7 +1275,17 @@
     if (opts && opts.lang) setLanguage(opts.lang);
     if (opts && opts.rate !== undefined) setRate(opts.rate);
     if (container) {
-      playFromContainer(container, (opts && opts.startEl) ? opts.startEl : container);
+      var startEl = (opts && opts.startEl) ? opts.startEl : null;
+      if (!startEl && opts) {
+        if (typeof opts.paragraphIndex === 'number' && opts.paragraphIndex >= 0) {
+          startEl = getBlockAtIndex(container, opts.paragraphIndex);
+        }
+        if (!startEl && opts.paragraphText) {
+          var matchedIdx = findBlockByText(container, opts.paragraphText);
+          if (matchedIdx >= 0) startEl = getBlockAtIndex(container, matchedIdx);
+        }
+      }
+      playFromContainer(container, startEl || container);
     }
   }
 
@@ -1173,6 +1307,11 @@
     setLanguage: setLanguage,
     setRate: setRate,
     getState: getState,
+    extractBlocks: extractBlocks,
+    getParagraphIndex: getParagraphIndex,
+    getBlockAtIndex: getBlockAtIndex,
+    findBlockByText: findBlockByText,
+    highlightBlock: highlightBlock,
     playContainer: playContainer,
     playFromContainer: playFromContainer,
     mountContainer: mountContainer,

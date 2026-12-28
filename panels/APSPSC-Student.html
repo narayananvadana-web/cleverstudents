@@ -1223,29 +1223,101 @@
       updateStudentLiveBanner('', false);
     }
 
-    function extractLiveTextChunks(rawHtml) {
-      var chunks = [];
+    function extractLiveTextChunks(rawHtml, startParagraphIndex, startParagraphText) {
+      var blockTexts = [];
       var splitter = (window.CSTTS && window.CSTTS.splitIntoMicroChunks)
         ? window.CSTTS.splitIntoMicroChunks
         : function(t) { return [t]; };
       try {
         var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
         doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar, .cs-tts-para-btn').forEach(function(n) { n.remove(); });
-        var blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td');
-        if (blocks.length) {
-          blocks.forEach(function(b) {
+        var rawBlocks = Array.prototype.slice.call(doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag'));
+        var leafBlocks = rawBlocks.filter(function(b) {
+          return !b.querySelector('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag');
+        });
+        if (leafBlocks.length) {
+          leafBlocks.forEach(function(b) {
             var tx = (b.textContent || '').replace(/\s+/g, ' ').trim();
-            if (tx) splitter(tx, 120).forEach(function(mc) { chunks.push(mc); });
+            if (tx) blockTexts.push(tx);
           });
         } else {
           var bodyTxt = (doc.body && doc.body.textContent ? doc.body.textContent : '').replace(/\s+/g, ' ').trim();
-          if (bodyTxt) chunks = splitter(bodyTxt, 120);
+          if (bodyTxt) blockTexts.push(bodyTxt);
         }
       } catch (e) {
         var stripped = String(rawHtml || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-        if (stripped) chunks = splitter(stripped, 120);
+        if (stripped) blockTexts.push(stripped);
+      }
+
+      var startIdx = 0;
+      if (typeof startParagraphIndex === 'number' && startParagraphIndex >= 0 && startParagraphIndex < blockTexts.length) {
+        startIdx = startParagraphIndex;
+      }
+      if (startParagraphText) {
+        var needle = String(startParagraphText).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
+        var curMatches = blockTexts[startIdx] && blockTexts[startIdx].toLowerCase().indexOf(needle) !== -1;
+        if (!curMatches && needle) {
+          for (var i = 0; i < blockTexts.length; i++) {
+            if (blockTexts[i].toLowerCase().indexOf(needle) !== -1) {
+              startIdx = i;
+              break;
+            }
+          }
+        }
+      }
+
+      var chunks = [];
+      for (var j = startIdx; j < blockTexts.length; j++) {
+        var bt = blockTexts[j];
+        splitter(bt, 120).forEach(function(mc) {
+          chunks.push({ text: mc, paragraphIndex: j, paragraphText: bt });
+        });
       }
       return chunks;
+    }
+
+    function resolveSyncedParagraph(containerEl, payload) {
+      if (!containerEl || !payload || !window.CSTTS) return { el: null, index: -1 };
+      var blocks = (typeof window.CSTTS.extractBlocks === 'function') ? window.CSTTS.extractBlocks(containerEl) : [];
+      var targetIdx = -1;
+      var targetEl = null;
+
+      if (typeof payload.paragraphIndex === 'number' && payload.paragraphIndex >= 0 && payload.paragraphIndex < blocks.length) {
+        targetIdx = payload.paragraphIndex;
+        targetEl = blocks[targetIdx];
+      }
+
+      if (payload.paragraphText && typeof window.CSTTS.findBlockByText === 'function') {
+        var needle = String(payload.paragraphText).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
+        var elText = targetEl ? (targetEl.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() : '';
+        if (!targetEl || (needle && elText.indexOf(needle) === -1 && needle.indexOf(elText.slice(0, 60)) === -1)) {
+          var matchedIdx = window.CSTTS.findBlockByText(containerEl, payload.paragraphText);
+          if (matchedIdx >= 0 && matchedIdx < blocks.length) {
+            targetIdx = matchedIdx;
+            targetEl = blocks[matchedIdx];
+          }
+        }
+      }
+
+      if (!targetEl && blocks.length) {
+        targetIdx = 0;
+        targetEl = blocks[0];
+      }
+      return { el: targetEl, index: targetIdx };
+    }
+
+    function highlightSyncedParagraph(containerEl, payload) {
+      if (!containerEl || !payload) return { el: null, index: -1 };
+      var resolved = resolveSyncedParagraph(containerEl, payload);
+      if (resolved.el && window.CSTTS && typeof window.CSTTS.highlightBlock === 'function') {
+        window.CSTTS.highlightBlock(containerEl, resolved.el);
+      } else if (resolved.el) {
+        containerEl.classList.add('tts-reading-now');
+        containerEl.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
+        resolved.el.classList.add('tts-hl');
+        try { resolved.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      }
+      return resolved;
     }
 
     function displaySyncedChapter(payload) {
@@ -1309,8 +1381,16 @@
         }
       }
 
-      if (matched && typeof matched.scrollIntoView === 'function') {
-        try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      if (matched) {
+        if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+          window.CSTTS.mountContainer(matched);
+        }
+        var hasTargetPara = (typeof payload.paragraphIndex === 'number' && payload.paragraphIndex >= 0) || !!payload.paragraphText;
+        if (hasTargetPara && !/<!doctype|<html/i.test(payload.content || '')) {
+          highlightSyncedParagraph(matched, payload);
+        } else if (typeof matched.scrollIntoView === 'function') {
+          try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+        }
       }
       return matched;
     }
@@ -1325,9 +1405,16 @@
 
       var raw = payload.content || '';
       if (containerEl && !/<!doctype|<html/i.test(raw)) {
-        window.CSTTS.playContainer(containerEl, { lang: lang, rate: rate });
+        var resolved = resolveSyncedParagraph(containerEl, payload);
+        window.CSTTS.playContainer(containerEl, {
+          lang: lang,
+          rate: rate,
+          startEl: resolved.el || undefined,
+          paragraphIndex: resolved.index >= 0 ? resolved.index : payload.paragraphIndex,
+          paragraphText: payload.paragraphText
+        });
       } else {
-        var chunks = extractLiveTextChunks(raw || payload.title || '');
+        var chunks = extractLiveTextChunks(raw || payload.title || '', payload.paragraphIndex, payload.paragraphText);
         if (chunks.length) {
           window.CSTTS.playTextQueue(chunks, 0);
         }
@@ -1337,7 +1424,10 @@
     function handleLiveTtsSync(payload) {
       if (!payload || typeof payload !== 'object' || !payload.action) return;
       activeLivePayload = payload;
-      var label = (payload.subject ? payload.subject + ' — ' : '') + (payload.title || 'Theory Chapter');
+      var paraSuffix = (typeof payload.paragraphIndex === 'number' && payload.paragraphIndex >= 0)
+        ? (' (¶' + (payload.paragraphIndex + 1) + ')')
+        : '';
+      var label = (payload.subject ? payload.subject + ' — ' : '') + (payload.title || 'Theory Chapter') + paraSuffix;
 
       if (payload.action === 'play') {
         pendingLivePayload = payload;
@@ -1350,11 +1440,17 @@
           showLiveUnlockBanner(true);
         }
       } else if (payload.action === 'pause') {
+        pendingLivePayload = Object.assign({}, pendingLivePayload || {}, payload);
         updateStudentLiveBanner('⏸ PAUSED: ' + label, true);
+        var activeBox = (window.CSTTS && window.CSTTS.getState && window.CSTTS.getState().activeContainer) || null;
+        if (activeBox && (typeof payload.paragraphIndex === 'number' || payload.paragraphText)) {
+          highlightSyncedParagraph(activeBox, payload);
+        }
         if (window.CSTTS && typeof window.CSTTS.pauseSpeech === 'function') {
           window.CSTTS.pauseSpeech();
         }
       } else if (payload.action === 'resume') {
+        pendingLivePayload = Object.assign({}, pendingLivePayload || {}, payload);
         updateStudentLiveBanner('🔴 LIVE: ' + label, true);
         if (window.CSTTS && typeof window.CSTTS.resumeSpeech === 'function') {
           var st = window.CSTTS.getState ? window.CSTTS.getState() : { isPlaying: false };
@@ -1364,6 +1460,7 @@
             var el = displaySyncedChapter(pendingLivePayload);
             playLivePayload(pendingLivePayload, el);
           } else if (pendingLivePayload) {
+            displaySyncedChapter(pendingLivePayload);
             showLiveUnlockBanner(true);
           }
         }
