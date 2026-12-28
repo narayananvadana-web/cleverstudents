@@ -50,6 +50,63 @@
   box-shadow: 0 0 14px rgba(16, 185, 129, 0.55);
 }
 
+/* --- Per-Paragraph / Per-Block Listen Button --- */
+.cs-tts-para-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 8px;
+  padding: 2px 7px;
+  min-width: 26px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.14);
+  color: inherit;
+  font-family: var(--font, 'Nunito', system-ui, -apple-system, sans-serif);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.18s ease, transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  flex-shrink: 0;
+}
+
+.cs-tts-para-btn:hover {
+  opacity: 1;
+  transform: scale(1.08);
+  background: rgba(37, 99, 235, 0.28);
+  border-color: rgba(37, 99, 235, 0.65);
+}
+
+.cs-tts-para-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.cs-tts-para-btn.cs-tts-playing {
+  opacity: 1;
+  background: linear-gradient(135deg, #10b981, #059669);
+  border-color: #34d399;
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+}
+
+body.light-mode .cs-tts-para-btn {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+body.light-mode .cs-tts-para-btn:hover {
+  background: rgba(37, 99, 235, 0.2);
+  border-color: rgba(37, 99, 235, 0.55);
+}
+
 /* --- Active Reading Container Interaction --- */
 .cs-tts-active-box h1,
 .cs-tts-active-box h2,
@@ -57,12 +114,17 @@
 .cs-tts-active-box h4,
 .cs-tts-active-box p,
 .cs-tts-active-box li,
-.cs-tts-active-box blockquote {
+.cs-tts-active-box blockquote,
+.cs-tts-active-box .concept-rule,
+.cs-tts-active-box .deep-explanation,
+.cs-tts-active-box .execution-tag {
   cursor: pointer;
 }
 
 .cs-tts-active-box p:hover,
-.cs-tts-active-box li:hover {
+.cs-tts-active-box li:hover,
+.cs-tts-active-box .concept-rule:hover,
+.cs-tts-active-box .deep-explanation:hover {
   background: rgba(245, 158, 11, 0.08);
   border-radius: 6px;
 }
@@ -307,9 +369,13 @@ body.light-mode .cs-tts-select {
   .tts-reading-now p,
   .tts-reading-now li,
   .tts-reading-now blockquote,
+  .tts-reading-now .concept-rule,
+  .tts-reading-now .deep-explanation,
+  .tts-reading-now .execution-tag,
   .tts-hl,
   .cs-tts-btn,
-  .cs-tts-trigger-btn {
+  .cs-tts-trigger-btn,
+  .cs-tts-para-btn {
     transition: none !important;
   }
 }
