@@ -228,6 +228,52 @@
     }
     .live-unlock-btn:hover { background: #1e293b; transform: scale(1.03); }
     .theory-body { width: 100%; }
+    .theory-inline-host {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      overflow-x: auto;
+      line-height: 1.65;
+      color: var(--txt);
+      background: rgba(15, 23, 42, 0.45);
+    }
+    .theory-inline-host img { max-width: 100%; height: auto; }
+    .theory-translate-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      font-size: 0.82rem;
+      color: var(--mut);
+    }
+    .theory-translate-hint { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .theory-translate-btn {
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      color: #fff;
+      border: 1px solid rgba(147, 197, 253, 0.5);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: var(--font);
+      white-space: nowrap;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .theory-translate-btn:hover { background: linear-gradient(135deg, #3b82f6, #2563eb); transform: translateY(-1px); }
+    .theory-translate-btn.active {
+      background: linear-gradient(135deg, #059669, #047857);
+      border-color: rgba(110, 231, 183, 0.6);
+    }
+    .theory-translated-fallback {
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
   </style>
   <link rel="stylesheet" href="/css/cs-tts.css">
   <script src="/js/cs-tts.js" defer></script>
@@ -676,20 +722,67 @@
     function handleNewsClick(i){var n=newsWithLinks[i%newsWithLinks.length];if(n&&n.action)n.action();}
     buildNewsTicker();
 
-    // ==================== GOOGLE TRANSLATE ====================
+    // ==================== GOOGLE TRANSLATE & PERSISTENT LANGUAGE ====================
+    var PREF_LANG_KEY = 'cs_pref_lang';
     var SUPPORTED_UI_LANGS = ['en', 'te', 'hi', 'ta', 'ml', 'kn'];
+    var LANG_TO_TTS_LOCALE = { en: 'en-IN', te: 'te-IN', hi: 'hi-IN', ta: 'ta-IN', ml: 'ml-IN', kn: 'kn-IN' };
+    var THEORY_VIEW_MODE = {};
+    var langChangeListeners = [];
+    var gtRetryTimer = null;
+    var gtReapplyTimer = null;
+    var gtApplyingTimer = null;
+
     function normalizeUiLang(l) {
       var code = String(l || '').toLowerCase().split('-')[0].trim();
       return SUPPORTED_UI_LANGS.indexOf(code) !== -1 ? code : 'en';
     }
-    function getCurrentSelectedLang() {
-      var sel = document.getElementById('lang-select');
-      if (sel && sel.value) return normalizeUiLang(sel.value);
+    function readPrefLang() {
+      try {
+        var stored = localStorage.getItem(PREF_LANG_KEY);
+        if (stored) {
+          var code = String(stored).toLowerCase().split('-')[0].trim();
+          if (SUPPORTED_UI_LANGS.indexOf(code) !== -1) return code;
+        }
+      } catch (e) {}
       try {
         var m = String(document.cookie || '').match(/(?:^|;\s*)googtrans=\/[^\/;]+\/([a-zA-Z-]+)/);
         if (m && m[1]) return normalizeUiLang(m[1]);
       } catch (e) {}
       return 'en';
+    }
+    function savePrefLang(lang) {
+      var norm = normalizeUiLang(lang);
+      try { localStorage.setItem(PREF_LANG_KEY, norm); } catch (e) {}
+      try {
+        if (norm === 'en') { document.cookie = 'googtrans=/en/en; path=/'; }
+        else { document.cookie = 'googtrans=/en/' + norm + '; path=/'; }
+      } catch (e) {}
+      return norm;
+    }
+    function syncLangSelectUI(lang) {
+      var norm = normalizeUiLang(lang);
+      var sel = document.getElementById('lang-select');
+      if (sel && sel.value !== norm) {
+        sel.value = norm;
+      }
+    }
+    function syncTtsLocale(lang) {
+      var norm = normalizeUiLang(lang);
+      var locale = LANG_TO_TTS_LOCALE[norm] || 'en-IN';
+      if (window.CSTTS && typeof window.CSTTS.setLanguage === 'function') {
+        try { window.CSTTS.setLanguage(locale); } catch (e) {}
+      }
+      return locale;
+    }
+    function getCurrentSelectedLang() {
+      return readPrefLang();
+    }
+    function notifyLanguageChange(lang) {
+      var norm = normalizeUiLang(lang);
+      var locale = LANG_TO_TTS_LOCALE[norm] || 'en-IN';
+      for (var i = 0; i < langChangeListeners.length; i++) {
+        try { langChangeListeners[i](norm, locale); } catch (e) {}
+      }
     }
     function syncAllSylIframesLang(lang) {
       var norm = normalizeUiLang(lang);
@@ -702,24 +795,99 @@
         } catch (e) {}
       }
     }
-    window.googleTranslateElementInit=function(){
-      if(window.__csParentGtInited)return;
-      window.__csParentGtInited=true;
-      new google.translate.TranslateElement({pageLanguage:'en',includedLanguages:'te,hi,ta,ml,kn,en',layout:google.translate.TranslateElement.InlineLayout.HORIZONTAL,autoDisplay:false},'google_translate_element');
-    };
-    function changeLanguage(l){
-      var lang = normalizeUiLang(l);
-      var s=document.getElementById('lang-select');
-      if(s){s.style.animation='none';s.offsetHeight;s.style.animation='redBlink 0.3s ease-in-out 5';}
-      try{
-        if(lang==='en'){document.cookie="googtrans=/en/en; path=/";}
-        else{document.cookie="googtrans=/en/"+lang+"; path=/";}
-      }catch(e){}
-      syncAllSylIframesLang(lang);
-      var g=document.querySelector('.goog-te-combo');
-      if(g){g.value=lang;g.dispatchEvent(new Event('change',{bubbles:true}));}
-      else{location.reload();}
+    function triggerGoogleTranslateCombo(lang, force) {
+      var combo = document.querySelector('.goog-te-combo');
+      if (!combo) return false;
+      var norm = normalizeUiLang(lang);
+      if (combo.value !== norm || force) {
+        window.__csGtApplying = true;
+        if (gtApplyingTimer) clearTimeout(gtApplyingTimer);
+        combo.value = norm;
+        try {
+          combo.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (e) {
+          var ev = document.createEvent('Event');
+          ev.initEvent('change', true, true);
+          combo.dispatchEvent(ev);
+        }
+        window.__csLastAppliedGtLang = norm;
+        gtApplyingTimer = setTimeout(function() {
+          window.__csGtApplying = false;
+          gtApplyingTimer = null;
+        }, 450);
+      }
+      return true;
     }
+    function applyPageLanguage(l, opts) {
+      opts = opts || {};
+      var lang = opts.skipSave ? normalizeUiLang(l) : savePrefLang(l);
+      syncLangSelectUI(lang);
+      syncTtsLocale(lang);
+      syncAllSylIframesLang(lang);
+      if (gtRetryTimer) {
+        clearInterval(gtRetryTimer);
+        gtRetryTimer = null;
+      }
+      var applied = triggerGoogleTranslateCombo(lang, !!opts.force);
+      if (!applied && (lang !== 'en' || opts.force)) {
+        var tries = 0;
+        gtRetryTimer = setInterval(function() {
+          tries++;
+          if (triggerGoogleTranslateCombo(lang, !!opts.force) || tries >= 24) {
+            clearInterval(gtRetryTimer);
+            gtRetryTimer = null;
+          }
+        }, 250);
+      }
+      if (!opts.silent) notifyLanguageChange(lang);
+      return lang;
+    }
+    function scheduleLanguageReapply(delayMs) {
+      var pref = readPrefLang();
+      syncLangSelectUI(pref);
+      syncTtsLocale(pref);
+      if (pref === 'en' || window.__csGtApplying) return;
+      if (gtReapplyTimer) clearTimeout(gtReapplyTimer);
+      gtReapplyTimer = setTimeout(function() {
+        gtReapplyTimer = null;
+        if (window.__csGtApplying) return;
+        var latest = readPrefLang();
+        syncLangSelectUI(latest);
+        syncTtsLocale(latest);
+        if (latest !== 'en') {
+          applyPageLanguage(latest, { force: true, skipSave: true, silent: true });
+        }
+      }, typeof delayMs === 'number' ? delayMs : 180);
+    }
+    window.googleTranslateElementInit = function() {
+      if (window.__csParentGtInited) return;
+      window.__csParentGtInited = true;
+      try {
+        new google.translate.TranslateElement({
+          pageLanguage: 'en',
+          includedLanguages: 'te,hi,ta,ml,kn,en',
+          layout: google.translate.TranslateElement.InlineLayout.HORIZONTAL,
+          autoDisplay: false
+        }, 'google_translate_element');
+      } catch (e) {}
+      var pref = readPrefLang();
+      syncLangSelectUI(pref);
+      syncTtsLocale(pref);
+      if (pref !== 'en') {
+        scheduleLanguageReapply(250);
+      }
+    };
+    function changeLanguage(l) {
+      var lang = normalizeUiLang(l);
+      var s = document.getElementById('lang-select');
+      if (s) {
+        s.style.animation = 'none';
+        s.offsetHeight;
+        s.style.animation = 'redBlink 0.3s ease-in-out 5';
+      }
+      applyPageLanguage(lang, { force: true });
+    }
+    syncLangSelectUI(readPrefLang());
 
     // ==================== AI CHAT ====================
     function toggleAIChat(){var c=document.getElementById('ai-shell');c.style.display=(c.style.display==='block')?'none':'block';}
@@ -732,20 +900,98 @@
     // ==================== UTILITY ====================
     function getArr(obj){if(!obj)return[];var r=[];Object.keys(obj).forEach(function(k){r.push(obj[k]);});r.sort(function(a,b){return(a.order||999999)-(b.order||999999);});return r;}
     function getImgs(urls){if(!urls||!Array.isArray(urls)||!urls.length)return'';var h='';urls.forEach(function(u){if(u)h+='<img src="'+u+'" class="img-th" onclick="openModal(\''+encodeURIComponent(u)+'\')">';});return h;}
-    
-    function buildSylIframeHelper(domId, chapterId, initialLang, rawHtml) {
+
+    function scopeCssBlock(cssText, scopeSel) {
+      var clean = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+      var out = '';
+      var i = 0;
+      var n = clean.length;
+      while (i < n) {
+        var brace = clean.indexOf('{', i);
+        if (brace === -1) break;
+        var prelude = clean.slice(i, brace).trim();
+        var depth = 1;
+        var j = brace + 1;
+        while (j < n && depth > 0) {
+          var ch = clean.charAt(j);
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+          j++;
+        }
+        var body = clean.slice(brace + 1, j - 1);
+        i = j;
+        if (!prelude) continue;
+        if (/^@import\b/i.test(prelude)) continue;
+        if (/^@(keyframes|-webkit-keyframes|font-face)\b/i.test(prelude)) {
+          out += prelude + '{' + body + '}\n';
+        } else if (/^@(media|supports|layer|container)\b/i.test(prelude)) {
+          out += prelude + '{' + scopeCssBlock(body, scopeSel) + '}\n';
+        } else if (/^@/i.test(prelude)) {
+          continue;
+        } else {
+          var scoped = prelude.split(',').map(function(part) {
+            var sel = part.trim();
+            if (!sel) return '';
+            if (sel.indexOf(scopeSel) === 0) return sel;
+            if (/^(html|body|:root)(?=[\s.:#\[>+~]|$)/i.test(sel)) {
+              return sel.replace(/^(html|body|:root)(?=[\s.:#\[>+~]|$)/i, scopeSel);
+            }
+            if (/\.(goog-te|skiptranslate)|#gt_ifr|#goog-gt-tt/i.test(sel)) return '';
+            return scopeSel + ' ' + sel;
+          }).filter(Boolean).join(', ');
+          if (scoped) {
+            out += scoped + '{' + body + '}\n';
+          }
+        }
+      }
+      return out;
+    }
+
+    function extractSafeInlineFragment(rawHtml, scopeSel) {
+      var raw = String(rawHtml || '');
+      var styles = [];
+      var bodyHtml = '';
+      var scope = scopeSel || '.theory-inline-host';
+      var sanitizedRaw = raw
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '');
+
+      if (typeof DOMParser !== 'undefined') {
+        try {
+          var doc = new DOMParser().parseFromString(sanitizedRaw, 'text/html');
+          doc.querySelectorAll('script,noscript,link[href*="translate"],#gt_ifr').forEach(function(n) { n.remove(); });
+          doc.querySelectorAll('style').forEach(function(st) {
+            var scoped = scopeCssBlock(st.textContent || '', scope);
+            if (scoped.trim()) styles.push(scoped);
+            st.remove();
+          });
+          bodyHtml = doc.body ? doc.body.innerHTML : sanitizedRaw;
+        } catch (e) {
+          bodyHtml = '';
+        }
+      }
+      if (!bodyHtml) {
+        bodyHtml = sanitizedRaw
+          .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, function(_, css) {
+            var scoped = scopeCssBlock(css || '', scope);
+            if (scoped.trim()) styles.push(scoped);
+            return '';
+          })
+          .replace(/<div\b[^>]*id=["']gt_ifr["'][^>]*>[\s\S]*?<\/div>/gi, '')
+          .replace(/<!doctype[^>]*>/gi, '')
+          .replace(/<\/?(html|head|body|meta|title|link)\b[^>]*>/gi, '')
+          .trim();
+      }
+      var styleTag = styles.length ? ('<style class="cs-inline-scoped-style">' + styles.join('\n') + '</style>') : '';
+      return { styles: styles, html: bodyHtml, fullHtml: styleTag + bodyHtml };
+    }
+
+    function buildSylIframeHelper(domId, chapterId, initialLang) {
       var safeDomId = JSON.stringify(String(domId || ''));
       var safeChapterId = JSON.stringify(String(chapterId || domId || ''));
       var safeInitLang = JSON.stringify(normalizeUiLang(initialLang));
-      var rawStr = String(rawHtml || '');
-      var hasGtDiv = /id\s*=\s*["']gt_ifr["']/i.test(rawStr);
-      var hasGtScript = /translate_a\/element\.js/i.test(rawStr);
-      var gtDivMarkup = hasGtDiv ? '' : '<div id="gt_ifr" class="notranslate" translate="no" style="display:none!important"></div>';
-      var gtScriptTag = hasGtScript ? '' : '<script src="https://translate.google.com/translate_a/element.js?cb=csIfrGoogleTranslateInit"><\/script>';
       return '<style id="cs-ifr-tts-style">'
         + 'html,body{margin:0;padding:12px;overflow-x:hidden;font-family:sans-serif;line-height:1.65;top:0px!important;}'
-        + '.goog-te-banner-frame,.goog-te-gadget-icon,.goog-te-gadget,#goog-gt-tt,.goog-tooltip,.goog-text-highlight,.VIpgJd-ZVi9od-ORHb,.VIpgJd-ZVi9od-l4eHX,.skiptranslate,#gt_ifr{display:none!important;}'
-        + 'font{color:inherit!important;background:transparent!important;}'
         + '.cs-ifr-tts-btn{display:inline-flex;align-items:center;justify-content:center;margin-left:8px;padding:2px 7px;min-width:26px;height:24px;border-radius:999px;border:1px solid rgba(37,99,235,0.45);background:rgba(37,99,235,0.16);color:inherit;font-size:0.78rem;font-weight:700;line-height:1;vertical-align:middle;cursor:pointer;opacity:0.78;transition:all 0.18s ease;user-select:none;}'
         + '.cs-ifr-tts-btn:hover{opacity:1;transform:scale(1.08);background:rgba(37,99,235,0.3);}'
         + '.cs-ifr-tts-btn.playing{opacity:1;background:linear-gradient(135deg,#10b981,#059669);border-color:#34d399;color:#fff;box-shadow:0 0 10px rgba(16,185,129,0.5);}'
@@ -753,32 +999,18 @@
         + '.tts-hl{opacity:1!important;position:relative;background:linear-gradient(90deg,rgba(245,158,11,0.32),rgba(16,185,129,0.18))!important;border-left:6px solid #f59e0b!important;padding:10px 14px 10px 38px!important;border-radius:10px!important;box-shadow:0 8px 22px rgba(245,158,11,0.28),0 0 0 2px rgba(245,158,11,0.48)!important;z-index:10;transition:all 0.25s ease!important;}'
         + '.tts-hl::before{content:"🔊";position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:1.1rem;line-height:1;}'
         + '</style>'
-        + gtDivMarkup
         + '<script id="cs-ifr-tts-script">(function(){'
         + 'var DOM_ID=' + safeDomId + ';'
         + 'var CHAPTER_ID=' + safeChapterId + ';'
         + 'var CUR_LANG=' + safeInitLang + ';'
         + 'var ALLOWED_LANGS=["en","te","hi","ta","ml","kn"];'
         + 'var SEL="p,li,h1,h2,h3,h4,blockquote,.concept-rule,.deep-explanation";'
-        + 'var translateSettleUntil=0;'
-        + 'var gtRetryTimer=null;'
         + 'var fitDebounce=null;'
         + 'function normLang(l){var c=String(l||"").toLowerCase().split("-")[0].trim();return ALLOWED_LANGS.indexOf(c)!==-1?c:"en";}'
         + 'function fH(){try{var h=Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0,500);window.parent.postMessage({type:"resizeSylIframe",domId:DOM_ID,height:h+40},"*");}catch(e){}}'
         + 'function scheduleFit(){if(fitDebounce)clearTimeout(fitDebounce);fitDebounce=setTimeout(function(){fH();},200);}'
-        + 'function applyIframeLang(lang,force){var target=normLang(lang);var changed=(target!==CUR_LANG);CUR_LANG=target;'
-        + 'try{document.cookie="googtrans=/en/"+target+"; path=/";}catch(e){}'
-        + 'if(gtRetryTimer){clearInterval(gtRetryTimer);gtRetryTimer=null;}'
-        + 'function triggerCombo(){var combo=document.querySelector(".goog-te-combo");if(!combo)return false;'
-        + 'if(combo.value!==target||force||changed){combo.value=target;try{combo.dispatchEvent(new Event("change",{bubbles:true}));}catch(e){var ev=document.createEvent("Event");ev.initEvent("change",true,true);combo.dispatchEvent(ev);}translateSettleUntil=Date.now()+700;}'
-        + 'setTimeout(fH,250);setTimeout(fH,700);setTimeout(fH,1400);return true;}'
-        + 'if(!triggerCombo()&&target!=="en"){var tries=0;gtRetryTimer=setInterval(function(){tries++;if(triggerCombo()||tries>=24){clearInterval(gtRetryTimer);gtRetryTimer=null;}},250);}}'
-        + 'window.csIfrGoogleTranslateInit=function(){if(window.__csIfrGtInited)return;window.__csIfrGtInited=true;'
-        + 'try{var gtEl=document.getElementById("gt_ifr");if(!gtEl&&document.body){gtEl=document.createElement("div");gtEl.id="gt_ifr";gtEl.className="notranslate";gtEl.setAttribute("translate","no");gtEl.style.display="none";document.body.appendChild(gtEl);}'
-        + 'if(gtEl&&window.google&&google.translate&&google.translate.TranslateElement){new google.translate.TranslateElement({pageLanguage:"en",includedLanguages:"en,te,hi,ta,ml,kn",autoDisplay:false},"gt_ifr");}'
-        + 'if(CUR_LANG&&CUR_LANG!=="en"){setTimeout(function(){applyIframeLang(CUR_LANG,true);},350);}}catch(e){}};'
         + 'function cleanText(el){if(!el)return"";var c=el.cloneNode(true);c.querySelectorAll(".cs-ifr-tts-btn,script,style,noscript").forEach(function(n){n.remove();});return (c.innerText||c.textContent||"").replace(/\\s+/g," ").trim();}'
-        + 'function getBlocks(){var raw=Array.prototype.slice.call(document.querySelectorAll(SEL));return raw.filter(function(el){if(el.closest&&el.closest("#gt_ifr,.skiptranslate,.goog-te-banner-frame,#goog-gt-tt"))return false;if(el.querySelector(SEL))return false;return cleanText(el).length>0;});}'
+        + 'function getBlocks(){var raw=Array.prototype.slice.call(document.querySelectorAll(SEL));return raw.filter(function(el){if(el.querySelector(SEL))return false;return cleanText(el).length>0;});}'
         + 'function findDirectBtn(el){if(!el||!el.children)return null;for(var i=0;i<el.children.length;i++){if(el.children[i].classList&&el.children[i].classList.contains("cs-ifr-tts-btn"))return el.children[i];}return null;}'
         + 'function resetBtns(){document.querySelectorAll(".cs-ifr-tts-btn.playing").forEach(function(b){b.classList.remove("playing");b.textContent="🔊";b.setAttribute("aria-pressed","false");});}'
         + 'function clearHL(){document.body&&document.body.classList.remove("tts-reading-now");document.querySelectorAll(".tts-hl").forEach(function(n){n.classList.remove("tts-hl");});resetBtns();}'
@@ -788,11 +1020,10 @@
         + 'if(!target)return;document.body&&document.body.classList.add("tts-reading-now");document.querySelectorAll(".tts-hl").forEach(function(n){n.classList.remove("tts-hl");});target.classList.add("tts-hl");'
         + 'resetBtns();var b=findDirectBtn(target);if(b){b.classList.add("playing");b.textContent="⏹";b.setAttribute("aria-pressed","true");}'
         + 'try{var rect=target.getBoundingClientRect();window.parent.postMessage({type:"scrollParentToIframeY",domId:DOM_ID,chapterId:CHAPTER_ID,paragraphIndex:resolvedIdx,offsetY:rect.top+(window.scrollY||0)},"*");}catch(e){}}'
-        + 'function dispatchSpeakFromBlock(block){var blocks=getBlocks();var startIdx=blocks.indexOf(block);if(startIdx<0)startIdx=0;var queue=[];'
+        + 'function startFromBlock(block){var blocks=getBlocks();var startIdx=blocks.indexOf(block);if(startIdx<0)startIdx=0;var queue=[];'
         + 'for(var i=startIdx;i<blocks.length;i++){var t=cleanText(blocks[i]);if(!t)continue;queue.push({text:t,blockIndex:i,paragraphIndex:i,paragraphText:t});}'
         + 'if(!queue.length)return;applyHL(startIdx,queue[0].paragraphText);'
         + 'window.parent.postMessage({type:"speakQueue",domId:DOM_ID,chapterId:CHAPTER_ID,lang:CUR_LANG,paragraphIndex:startIdx,paragraphText:queue[0].paragraphText,queue:queue},"*");}'
-        + 'function startFromBlock(block){var wait=translateSettleUntil-Date.now();if(wait>0){setTimeout(function(){dispatchSpeakFromBlock(block);},Math.min(700,wait));return;}dispatchSpeakFromBlock(block);}'
         + 'function mount(){var blocks=getBlocks();blocks.forEach(function(el){if(el.getAttribute("data-tts-mounted")==="1"||findDirectBtn(el))return;el.setAttribute("data-tts-mounted","1");'
         + 'var btn=document.createElement("button");btn.type="button";btn.className="cs-ifr-tts-btn notranslate";btn.setAttribute("translate","no");btn.textContent="🔊";btn.title="Listen from here";btn.setAttribute("aria-label","Listen from this paragraph");btn.setAttribute("aria-pressed","false");'
         + 'btn.addEventListener("click",function(ev){ev.preventDefault();ev.stopPropagation();if(btn.classList.contains("playing")){clearHL();window.parent.postMessage({type:"stopSpeechFromIframe",domId:DOM_ID,chapterId:CHAPTER_ID},"*");return;}startFromBlock(el);});'
@@ -800,46 +1031,141 @@
         + 'window.addEventListener("message",function(e){if(!e||!e.data||typeof e.data!=="object")return;'
         + 'if(e.data.action==="highlightBlock"){var idx=(typeof e.data.paragraphIndex==="number")?e.data.paragraphIndex:e.data.index;applyHL(idx,e.data.paragraphText||"");}'
         + 'else if(e.data.action==="clearHighlights"){clearHL();}'
-        + 'else if(e.data.type==="changeLanguage"||e.data.action==="changeLanguage"){applyIframeLang(e.data.lang,true);}});'
-        + 'function boot(){mount();setTimeout(fH,100);setTimeout(fH,600);if(CUR_LANG&&CUR_LANG!=="en"){setTimeout(function(){applyIframeLang(CUR_LANG,false);},500);}'
-        + 'if(typeof MutationObserver!=="undefined"&&document.body){new MutationObserver(function(muts){var dirty=false;for(var i=0;i<muts.length;i++){var a=muts[i].addedNodes;for(var j=0;j<a.length;j++){var n=a[j];if(!n||n.nodeType!==1)continue;if(n.id==="gt_ifr"||(n.classList&&(n.classList.contains("cs-ifr-tts-btn")||n.classList.contains("skiptranslate"))))continue;dirty=true;}}if(dirty){mount();scheduleFit();}}).observe(document.body,{childList:true,subtree:true});}}'
-        + 'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",boot);}else{boot();}window.addEventListener("load",function(){mount();setTimeout(fH,150);if(CUR_LANG&&CUR_LANG!=="en"){setTimeout(function(){applyIframeLang(CUR_LANG,false);},450);}});document.addEventListener("click",function(){setTimeout(fH,150);});'
-        + '})();<\/script>'
-        + gtScriptTag;
+        + 'else if(e.data.type==="changeLanguage"||e.data.action==="changeLanguage"){CUR_LANG=normLang(e.data.lang);}});'
+        + 'function boot(){mount();setTimeout(fH,100);setTimeout(fH,600);'
+        + 'if(typeof MutationObserver!=="undefined"&&document.body){new MutationObserver(function(muts){var dirty=false;for(var i=0;i<muts.length;i++){var a=muts[i].addedNodes;for(var j=0;j<a.length;j++){var n=a[j];if(!n||n.nodeType!==1)continue;if(n.classList&&n.classList.contains("cs-ifr-tts-btn"))continue;dirty=true;}}if(dirty){mount();scheduleFit();}}).observe(document.body,{childList:true,subtree:true});}}'
+        + 'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",boot);}else{boot();}window.addEventListener("load",function(){mount();setTimeout(fH,150);});document.addEventListener("click",function(){setTimeout(fH,150);});'
+        + '})();<\/script>';
     }
+
+    function renderTheoryBodyContent(id) {
+      var el = document.getElementById(id);
+      if (!el || SYL_CONTENT_MAP[id] === undefined) return;
+      var raw = SYL_CONTENT_MAP[id];
+      var target = el.querySelector('.theory-body') || el;
+      if (!raw || !String(raw).trim()) {
+        target.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
+        return;
+      }
+      var hasScriptTag = /<script\b/i.test(raw);
+      var hasHtmlDocOrStyle = /<!doctype|<html|<head|<style/i.test(raw);
+      var safeIdAttr = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+      var scopeSel = '.theory-inline-host[data-inline-id="' + safeIdAttr + '"]';
+
+      if (!hasScriptTag) {
+        if (hasHtmlDocOrStyle) {
+          var frag = extractSafeInlineFragment(raw, scopeSel);
+          var inlineHost = document.createElement('div');
+          inlineHost.className = 'theory-inline-host';
+          inlineHost.setAttribute('data-inline-id', safeIdAttr);
+          inlineHost.innerHTML = frag.fullHtml;
+          target.innerHTML = '';
+          target.appendChild(inlineHost);
+        } else {
+          target.innerHTML = raw;
+        }
+        if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+          window.CSTTS.mountContainer(el);
+        }
+        scheduleLanguageReapply(180);
+        return;
+      }
+
+      // Scripted interactive HTML: render bar + either sandboxed iframe or readable inline text view
+      var mode = THEORY_VIEW_MODE[id] || 'interactive';
+      var bar = document.createElement('div');
+      bar.className = 'theory-translate-bar notranslate';
+      bar.setAttribute('translate', 'no');
+      var hint = document.createElement('span');
+      hint.className = 'theory-translate-hint';
+      hint.textContent = mode === 'text'
+        ? '📖 Readable text view (supports full page translation)'
+        : '⚡ Interactive sandbox view (use text view for reliable page translation)';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'theory-translate-btn' + (mode === 'text' ? ' active' : '');
+      btn.textContent = mode === 'text' ? '⚡ Interactive View' : '🌐 Translate Text View';
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleTheoryTranslateView(id);
+      });
+      bar.appendChild(hint);
+      bar.appendChild(btn);
+
+      target.innerHTML = '';
+      target.appendChild(bar);
+
+      if (mode === 'text') {
+        var textFrag = extractSafeInlineFragment(raw, scopeSel);
+        var fallbackHost = document.createElement('div');
+        fallbackHost.className = 'theory-inline-host theory-translated-fallback';
+        fallbackHost.setAttribute('data-inline-id', safeIdAttr);
+        fallbackHost.innerHTML = textFrag.fullHtml;
+        target.appendChild(fallbackHost);
+        if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+          window.CSTTS.mountContainer(el);
+        }
+        scheduleLanguageReapply(120);
+      } else {
+        var ifr = document.createElement('iframe');
+        ifr.className = 'syl-iframe';
+        ifr.setAttribute('sandbox', 'allow-scripts allow-modals allow-popups allow-forms');
+        var chapId = el.getAttribute('data-chapter-id') || id;
+        var curLang = readPrefLang();
+        var helper = buildSylIframeHelper(id, chapId, curLang);
+        ifr.srcdoc = /<!doctype|<html/i.test(raw)
+          ? (raw + helper)
+          : ('<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">' + helper + '</head><body style="color:#e2e8f0;background:#0f172a;">' + raw + '</body></html>');
+        ifr.addEventListener('load', function() {
+          var latestLang = readPrefLang();
+          try {
+            if (ifr.contentWindow) ifr.contentWindow.postMessage({ type: 'changeLanguage', action: 'changeLanguage', lang: latestLang }, '*');
+          } catch (e) {}
+        });
+        target.appendChild(ifr);
+      }
+    }
+
+    function toggleTheoryTranslateView(id, forcedMode) {
+      var cur = THEORY_VIEW_MODE[id] || 'interactive';
+      var next = (forcedMode === 'text' || forcedMode === 'interactive')
+        ? forcedMode
+        : (cur === 'text' ? 'interactive' : 'text');
+      THEORY_VIEW_MODE[id] = next;
+      var el = document.getElementById(id);
+      if (el) {
+        if (!el.classList.contains('show')) el.classList.add('show');
+        renderTheoryBodyContent(id);
+      }
+      return next;
+    }
+
+    window.CSTranslate = {
+      PREF_LANG_KEY: PREF_LANG_KEY,
+      SUPPORTED_LANGS: SUPPORTED_UI_LANGS.slice(),
+      LANG_TO_TTS_LOCALE: LANG_TO_TTS_LOCALE,
+      getLanguage: readPrefLang,
+      setLanguage: changeLanguage,
+      toggleTheoryTranslateView: toggleTheoryTranslateView,
+      extractReadableFragment: extractSafeInlineFragment,
+      onLanguageChange: function(cb) {
+        if (typeof cb === 'function' && langChangeListeners.indexOf(cb) === -1) {
+          langChangeListeners.push(cb);
+        }
+        return function() {
+          var idx = langChangeListeners.indexOf(cb);
+          if (idx !== -1) langChangeListeners.splice(idx, 1);
+        };
+      }
+    };
 
     window.tog = function(id, forceOpen){
       var el = document.getElementById(id);
       if(!el) return;
       var isShowing = forceOpen ? (el.classList.add('show'), true) : el.classList.toggle('show');
       if(isShowing && SYL_CONTENT_MAP[id] !== undefined){
-        var raw = SYL_CONTENT_MAP[id];
-        var target = el.querySelector('.theory-body') || el;
-        if(!raw || !String(raw).trim()){
-          target.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
-          return;
-        }
-        if(/<!doctype|<html|<head|<style|<script/i.test(raw)){
-          var ifr = document.createElement('iframe');
-          ifr.className = 'syl-iframe';
-          ifr.setAttribute('sandbox','allow-scripts allow-modals allow-popups allow-forms');
-          var chapId = el.getAttribute('data-chapter-id') || id;
-          var curLang = getCurrentSelectedLang();
-          var helper = buildSylIframeHelper(id, chapId, curLang, raw);
-          ifr.srcdoc = /<!doctype|<html/i.test(raw) ? (raw+helper) : ('<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">'+helper+'</head><body style="color:#e2e8f0;background:#0f172a;">'+raw+'</body></html>');
-          ifr.addEventListener('load', function(){
-            var latestLang = getCurrentSelectedLang();
-            if(latestLang && latestLang !== 'en'){
-              try{
-                if(ifr.contentWindow) ifr.contentWindow.postMessage({ type:'changeLanguage', action:'changeLanguage', lang: latestLang }, '*');
-              }catch(e){}
-            }
-          });
-          target.innerHTML = '';
-          target.appendChild(ifr);
-        } else {
-          target.innerHTML = raw;
-        }
+        renderTheoryBodyContent(id);
       }
     };
 
@@ -1140,6 +1466,7 @@
       if(studyType==='theory')renderTheory(so,ca,h);
       else if(studyType==='essay')renderEssay(so,ca,h);
       else renderQuizTopics(so,ca,h);
+      scheduleLanguageReapply(180);
     }
 
     function renderTheory(so,ca,h){
@@ -1768,6 +2095,9 @@
 
     // ==================== INITIALIZE INSTANTLY ====================
     async function initApp(){
+      var prefLang = readPrefLang();
+      syncLangSelectUI(prefLang);
+      syncTtsLocale(prefLang);
       await fastLoadAllAPPSCData();
       refreshUI();
       subscribeToLiveClassroom();
