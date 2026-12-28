@@ -173,7 +173,58 @@
       .chat-box{width:95%;right:2.5%}
       .ch-row,.ch-sub-row{flex-direction:column;align-items:flex-start;gap:6px}
     }
+    .live-sync-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: linear-gradient(135deg, rgba(220, 38, 38, 0.2), rgba(15, 23, 42, 0.95));
+      border: 1px solid rgba(239, 68, 68, 0.6);
+      color: #f8fafc;
+      padding: 10px 16px;
+      border-radius: 10px;
+      margin: 0 auto 12px;
+      max-width: 1400px;
+      font-weight: 800;
+      font-size: .9rem;
+      box-shadow: 0 4px 16px rgba(239, 68, 68, 0.22);
+    }
+    .live-sync-banner.show { display: flex; }
+    .live-unlock-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0f172a;
+      padding: 10px 16px;
+      border-radius: 10px;
+      margin: 0 auto 12px;
+      max-width: 1400px;
+      font-weight: 800;
+      font-size: .9rem;
+      box-shadow: 0 6px 18px rgba(245, 158, 11, 0.35);
+    }
+    .live-unlock-banner.show { display: flex; }
+    .live-unlock-btn {
+      background: #0f172a;
+      color: #fbbf24;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-weight: 900;
+      font-size: .85rem;
+      cursor: pointer;
+      font-family: var(--font);
+      white-space: nowrap;
+    }
+    .live-unlock-btn:hover { background: #1e293b; transform: scale(1.03); }
+    .theory-body { width: 100%; }
   </style>
+  <link rel="stylesheet" href="/css/cs-tts.css">
+  <script src="/js/cs-tts.js" defer></script>
 </head>
 <body class="protected-mode" oncontextmenu="return false;">
 
@@ -195,6 +246,15 @@
       <select class="lang-select notranslate" translate="no" id="lang-select" onchange="changeLanguage(this.value)">
         <option value="en">🌐 English</option><option value="te">🔴 తెలుగు</option><option value="hi">🔴 हिन्दी</option><option value="ta">🔴 தமிழ்</option><option value="ml">🔴 മലയാളം</option><option value="kn">🔴 ಕನ್ನಡ</option>
       </select>
+    </div>
+
+    <div id="liveSyncBanner" class="live-sync-banner notranslate" translate="no" role="status" aria-live="polite">
+      <span id="liveSyncText">🔴 Live Classroom</span>
+      <button type="button" class="btn btn-dark btn-xs" onclick="dismissLiveBanner()">Hide</button>
+    </div>
+    <div id="liveAudioUnlockBanner" class="live-unlock-banner notranslate" translate="no" role="alert">
+      <span>🔊 Live Teacher is reading — browser blocked autoplay audio.</span>
+      <button type="button" id="liveAudioUnlockBtn" class="live-unlock-btn" onclick="enableLiveAudioAndSync()">Tap to enable live audio</button>
     </div>
     
     <div id="shell" class="shell">
@@ -237,7 +297,8 @@
 
   <script>
     // ==================== GLOBAL STATE ====================
-    var DB = { syllabus: {}, essay: {}, quiz: {}, questionsCache: {} };
+    var DB = { theory: {}, syllabus: {}, essay: {}, quiz: {}, questionsCache: {} };
+    DB.syllabus = DB.theory;
     var SYL_CONTENT_MAP = {};
     // ✅ Default studyType is 'quiz' so Quiz opens first!
     var sub = 'History', subCategory = 'ALL', studyType = 'quiz';
@@ -506,7 +567,8 @@
         };
       });
 
-      DB.syllabus = sylMap;
+      DB.theory = sylMap;
+      DB.syllabus = DB.theory;
       DB.essay = essayMap;
       DB.quiz = quizMap;
       buildDynamicSubCategories();
@@ -521,18 +583,20 @@
 
     function buildDynamicSubCategories() {
       var orderMap = { 'Ancient': 1, 'Medieval': 2, 'Modern': 3 };
+      var isTheoryMode = (studyType === 'theory' || studyType === 'syllabus');
       SUBJECTS.forEach(function(sObj) {
         var subCatSet = {};
-        if (sObj.id === 'History') {
+        if (!isTheoryMode && sObj.id === 'History') {
           subCatSet['Ancient'] = true;
           subCatSet['Medieval'] = true;
           subCatSet['Modern'] = true;
         }
-        Object.keys(DB.quiz).forEach(function(k) {
-          var q = DB.quiz[k];
-          if (q.subject === sObj.id && matchesGroupAndStage(q) && q.subSubject && q.subSubject !== 'General') {
-            // Never show 'AP History' unless explicitly uploaded as AP History
-            if (sObj.id === 'History' && q.subSubject === 'AP History') return;
+        var source = isTheoryMode ? DB.theory : DB.quiz;
+        Object.keys(source || {}).forEach(function(k) {
+          var q = source[k];
+          if (q && q.subject === sObj.id && matchesGroupAndStage(q) && q.subSubject && q.subSubject !== 'General') {
+            if (!isTheoryMode && sObj.id === 'History' && q.subSubject === 'AP History') return;
+            if (isTheoryMode && q.subSubject === sObj.id) return;
             subCatSet[q.subSubject] = true;
           }
         });
@@ -549,7 +613,7 @@
     function getVisibleSubjects() {
       if (currentGroup === 'ALL' && currentStage === 'ALL') return SUBJECTS;
       var activeSubjIds = {};
-      var sourceDB = (studyType === 'syllabus') ? DB.syllabus : ((studyType === 'essay') ? DB.essay : DB.quiz);
+      var sourceDB = (studyType === 'theory' || studyType === 'syllabus') ? DB.theory : ((studyType === 'essay') ? DB.essay : DB.quiz);
       Object.keys(sourceDB).forEach(function(k) {
         var item = sourceDB[k];
         if (matchesGroupAndStage(item)) {
@@ -612,7 +676,7 @@
 
     // ==================== AI CHAT ====================
     function toggleAIChat(){var c=document.getElementById('ai-shell');c.style.display=(c.style.display==='block')?'none':'block';}
-    function sendChat(){var i=document.getElementById('chat-inp'),m=i.value.trim(),b=document.getElementById('chat-send-btn');if(!m)return;appendChat(m,'user');i.value='';if(b)b.disabled=true;var tid='t_'+Date.now();appendChat('🤔 Thinking...','bot',tid);setTimeout(function(){var found=getArr(DB.syllabus).find(function(t){return (t.content&&t.content.toLowerCase().indexOf(m.toLowerCase())!==-1)||(t.title&&t.title.toLowerCase().indexOf(m.toLowerCase())!==-1);});appendChat(found?'<strong>['+found.subject+' - '+found.title+']</strong><br>'+(found.content||'').replace(/<[^>]*>/g,' ').substring(0,320)+'...':'💡 Ask about APPSC History, Polity, Economy, Geography, Science, or practice with our Topic-wise Quizzes & Grand Test!','bot');var n=document.getElementById(tid);if(n)n.remove();if(b)b.disabled=false;},400);}
+    function sendChat(){var i=document.getElementById('chat-inp'),m=i.value.trim(),b=document.getElementById('chat-send-btn');if(!m)return;appendChat(m,'user');i.value='';if(b)b.disabled=true;var tid='t_'+Date.now();appendChat('🤔 Thinking...','bot',tid);setTimeout(function(){var found=getArr(DB.theory).find(function(t){return (t.content&&t.content.toLowerCase().indexOf(m.toLowerCase())!==-1)||(t.title&&t.title.toLowerCase().indexOf(m.toLowerCase())!==-1);});appendChat(found?'<strong>['+found.subject+' - '+found.title+']</strong><br>'+(found.content||'').replace(/<[^>]*>/g,' ').substring(0,320)+'...':'💡 Ask about APPSC History, Polity, Economy, Geography, Science, or practice with our Topic-wise Quizzes & Grand Test!','bot');var n=document.getElementById(tid);if(n)n.remove();if(b)b.disabled=false;},400);}
     function appendChat(t,s,i){var b=document.getElementById('chat-msgs');b.innerHTML+='<div class="chat-msg '+s+'" '+(i?'id="'+i+'"':'')+'><div class="msg-bub">'+t+'</div></div>';b.scrollTop=b.scrollHeight;}
 
     function updateGroupFilter(val){currentGroup=val;subCategory='ALL';buildDynamicSubCategories();refreshUI();}
@@ -622,14 +686,15 @@
     function getArr(obj){if(!obj)return[];var r=[];Object.keys(obj).forEach(function(k){r.push(obj[k]);});r.sort(function(a,b){return(a.order||999999)-(b.order||999999);});return r;}
     function getImgs(urls){if(!urls||!Array.isArray(urls)||!urls.length)return'';var h='';urls.forEach(function(u){if(u)h+='<img src="'+u+'" class="img-th" onclick="openModal(\''+encodeURIComponent(u)+'\')">';});return h;}
     
-    window.tog = function(id){
+    window.tog = function(id, forceOpen){
       var el = document.getElementById(id);
       if(!el) return;
-      var isShowing = el.classList.toggle('show');
+      var isShowing = forceOpen ? (el.classList.add('show'), true) : el.classList.toggle('show');
       if(isShowing && SYL_CONTENT_MAP[id] !== undefined){
         var raw = SYL_CONTENT_MAP[id];
+        var target = el.querySelector('.theory-body') || el;
         if(!raw || !String(raw).trim()){
-          el.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
+          target.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
           return;
         }
         if(/<!doctype|<html|<head|<style|<script/i.test(raw)){
@@ -638,10 +703,10 @@
           ifr.setAttribute('sandbox','allow-scripts allow-same-origin allow-modals allow-popups allow-forms');
           var helper = '<style>html,body{margin:0;padding:12px;overflow-x:hidden;font-family:sans-serif;line-height:1.6;}</style><script>function fH(){try{var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight,500);if(window.frameElement)window.frameElement.style.height=(h+40)+"px";}catch(e){}}window.addEventListener("load",function(){setTimeout(fH,100);setTimeout(fH,600);});document.addEventListener("click",function(){setTimeout(fH,150);});<\/script>';
           ifr.srcdoc = /<!doctype|<html/i.test(raw) ? (raw+helper) : ('<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">'+helper+'</head><body style="color:#e2e8f0;background:#0f172a;">'+raw+'</body></html>');
-          el.innerHTML = '';
-          el.appendChild(ifr);
+          target.innerHTML = '';
+          target.appendChild(ifr);
         } else {
-          el.innerHTML = raw;
+          target.innerHTML = raw;
         }
       }
     };
@@ -653,16 +718,21 @@
     // ==================== NAVIGATION ====================
     function selectSubject(s){sub=s;subCategory='ALL';if(studyType==='grandtest')studyType='quiz';refreshUI();}
     function selectSubCategory(c){subCategory=c;refreshUI();}
-    function setStudyType(t){studyType=t;refreshUI();}
+    function setStudyType(t){
+      studyType = (t === 'syllabus') ? 'theory' : t;
+      subCategory = 'ALL';
+      buildDynamicSubCategories();
+      refreshUI();
+    }
     function getCurrentSubCategories(){var so=SUBJECTS.find(function(s){return s.id===sub;});return so&&so.subCats?so.subCats:[];}
 
-    // ==================== GRAND TEST CONFIG (TAB ORDER: QUIZ -> SYLLABUS -> ESSAY -> GRAND TEST) ====================
+    // ==================== GRAND TEST CONFIG (TAB ORDER: QUIZ -> THEORY -> ESSAY -> GRAND TEST) ====================
     function openGrandTestConfig(){
       studyType='grandtest';
       var sr=document.getElementById('sub-row'),scr=document.getElementById('sub-cat-row'),str=document.getElementById('study-tabs-row'),ca=document.getElementById('content-area');
       sr.innerHTML=SUBJECTS.map(function(s){return'<button class="btn-sub" style="background:'+s.grad+';" onclick="selectSubject(\''+s.id+'\')">'+s.name+'</button>';}).join('');
       scr.style.display='none';
-      str.innerHTML='<button class="study-tab-btn" onclick="setStudyType(\'quiz\')">📝 Quiz</button><button class="study-tab-btn" onclick="setStudyType(\'syllabus\')">📖 Syllabus</button><button class="study-tab-btn" onclick="setStudyType(\'essay\')">✍️ Essay</button><button class="study-tab-btn grand-test active">🏆 Grand Test</button>';
+      str.innerHTML='<button class="study-tab-btn" onclick="setStudyType(\'quiz\')">📝 Quiz</button><button class="study-tab-btn" onclick="setStudyType(\'theory\')">📖 Theory</button><button class="study-tab-btn" onclick="setStudyType(\'essay\')">✍️ Essay</button><button class="study-tab-btn grand-test active">🏆 Grand Test</button>';
       buildGrandTestConfigUI(ca);
     }
 
@@ -901,9 +971,10 @@
       renderQ();
     }
 
-    // ==================== MAIN UI RENDERER (QUIZ FIRST -> SYLLABUS -> ESSAY -> GRAND TEST) ====================
+    // ==================== MAIN UI RENDERER (QUIZ FIRST -> THEORY -> ESSAY -> GRAND TEST) ====================
     function refreshUI(){
       if(studyType==='grandtest'){openGrandTestConfig();return;}
+      if(studyType==='syllabus') studyType='theory';
       var sr=document.getElementById('sub-row'),scr=document.getElementById('sub-cat-row'),str=document.getElementById('study-tabs-row'),ca=document.getElementById('content-area');
       var so=SUBJECTS.find(function(s){return s.id===sub;}) || SUBJECTS[0];
       sub = so.id;
@@ -913,14 +984,14 @@
       if(so&&so.hasSubCats){
         scr.style.display='flex';
         var scs=getCurrentSubCategories();
-        scr.innerHTML='<button class="btn-sub-cat '+(subCategory==='ALL'?'active':'')+'" onclick="selectSubCategory(\'ALL\')">📚 All Topics</button>'+scs.map(function(c){return'<button class="btn-sub-cat '+(subCategory===c.id?'active':'')+'" onclick="selectSubCategory(\''+c.id.replace(/'/g,"\\'")+'\')">'+c.name+'</button>';}).join('');
+        scr.innerHTML='<button class="btn-sub-cat '+(subCategory==='ALL'?'active':'')+'" onclick="selectSubCategory(\'ALL\')">📚 All '+(studyType==='theory'?'Chapters':'Topics')+'</button>'+scs.map(function(c){return'<button class="btn-sub-cat '+(subCategory===c.id?'active':'')+'" onclick="selectSubCategory(\''+c.id.replace(/'/g,"\\'")+'\')">'+c.name+'</button>';}).join('');
       }else{
         scr.style.display='none';
         subCategory='ALL';
       }
 
-      // ✅ Tab Order: 1. Quiz -> 2. Syllabus -> 3. Essay -> 4. Grand Test
-      str.innerHTML='<button class="study-tab-btn '+(studyType==='quiz'?'active':'')+'" onclick="setStudyType(\'quiz\')">📝 Quiz</button><button class="study-tab-btn '+(studyType==='syllabus'?'active':'')+'" onclick="setStudyType(\'syllabus\')">📖 Syllabus</button><button class="study-tab-btn '+(studyType==='essay'?'active':'')+'" onclick="setStudyType(\'essay\')">✍️ Essay</button><button class="study-tab-btn grand-test" onclick="openGrandTestConfig()">🏆 Grand Test</button>';
+      // ✅ Tab Order: 1. Quiz -> 2. Theory -> 3. Essay -> 4. Grand Test
+      str.innerHTML='<button class="study-tab-btn '+(studyType==='quiz'?'active':'')+'" onclick="setStudyType(\'quiz\')">📝 Quiz</button><button class="study-tab-btn '+(studyType==='theory'?'active':'')+'" onclick="setStudyType(\'theory\')">📖 Theory</button><button class="study-tab-btn '+(studyType==='essay'?'active':'')+'" onclick="setStudyType(\'essay\')">✍️ Essay</button><button class="study-tab-btn grand-test" onclick="openGrandTestConfig()">🏆 Grand Test</button>';
 
       var bt=so.name;
       if(so.hasSubCats&&subCategory!=='ALL'){
@@ -931,17 +1002,17 @@
       if(currentGroup!=='ALL'||currentStage!=='ALL'){
         filterInfo=' <small style="font-size:.78rem;">('+(currentGroup!=='ALL'?currentGroup:'All Groups')+' | '+(currentStage!=='ALL'?currentStage:'All Stages')+')</small>';
       }
-      var h='<div class="banner" style="background:'+so.grad+';"><h1>'+bt+'</h1><p>'+(studyType==='syllabus'?'📖 Study Material':(studyType==='essay'?'✍️ Essay Writing':'📝 Practice Tests (Click any Topic below to open)'))+filterInfo+'</p></div>';
-      if(so.hasSubCats&&subCategory!=='ALL')h+='<div class="back-btn-row"><button class="btn btn-dark btn-sm" onclick="selectSubCategory(\'ALL\')">← Back to All Topics</button></div>';
+      var h='<div class="banner" style="background:'+so.grad+';"><h1>'+bt+'</h1><p>'+(studyType==='theory'?'📖 Theory &amp; Study Material':(studyType==='essay'?'✍️ Essay Writing':'📝 Practice Tests (Click any Topic below to open)'))+filterInfo+'</p></div>';
+      if(so.hasSubCats&&subCategory!=='ALL')h+='<div class="back-btn-row"><button class="btn btn-dark btn-sm" onclick="selectSubCategory(\'ALL\')">← Back to All '+(studyType==='theory'?'Chapters':'Topics')+'</button></div>';
 
-      if(studyType==='syllabus')renderSyllabus(so,ca,h);
+      if(studyType==='theory')renderTheory(so,ca,h);
       else if(studyType==='essay')renderEssay(so,ca,h);
       else renderQuizTopics(so,ca,h);
     }
 
-    function renderSyllabus(so,ca,h){
+    function renderTheory(so,ca,h){
       SYL_CONTENT_MAP = {};
-      var items = getArr(DB.syllabus).filter(function(item){
+      var items = getArr(DB.theory).filter(function(item){
         if(item.subject !== sub) return false;
         if(currentGroup !== 'ALL' && item.group && item.group !== 'ALL' && item.group !== currentGroup) return false;
         if(currentStage !== 'ALL' && item.stage && item.stage !== 'ALL' && item.stage !== currentStage) return false;
@@ -951,15 +1022,18 @@
       if(items.length){
         items.forEach(function(t,i){
           var sid='it_'+i;
+          var chapId = String(t.id || t.key || sid).replace(/"/g, '&quot;');
           var rowGrad = (i % 2 === 0) ? so.lightGrad : so.darkGrad;
           SYL_CONTENT_MAP[sid] = (t.content||'No content yet') + getImgs(t.imageUrls);
-          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>📖 '+(t.title||'Topic')+'</span><span class="badge-pill">View Content <b>[+]</b></span></div><div id="'+sid+'" class="ch-content"></div>';
+          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>📖 '+(t.title||'Chapter')+'</span><span class="badge-pill">View Theory <b>[+]</b></span></div>'
+            +'<div id="'+sid+'" class="ch-content theory-content" data-theory="true" data-chapter-id="'+chapId+'" data-chapter-title="'+String(t.title||'').replace(/"/g,'&quot;')+'"><div class="theory-body"></div></div>';
         });
       } else {
-        h+='<div style="padding:40px;text-align:center;color:var(--mut);">⏳ No syllabus content found for this filter. Switch to <b>📝 Quiz</b> tab to practice questions!</div>';
+        h+='<div style="padding:40px;text-align:center;color:var(--mut);">⏳ No theory content found for this filter. Switch to <b>📝 Quiz</b> tab to practice questions!</div>';
       }
       ca.innerHTML=h;
     }
+    var renderSyllabus = renderTheory;
 
     function renderEssay(so,ca,h){
       SYL_CONTENT_MAP = {};
@@ -1121,10 +1195,238 @@
       ca.innerHTML = h;
     }
 
+    // ==================== LIVE CLASSROOM (ADMIN -> STUDENT REALTIME SYNC) ====================
+    var APPSC_LIVE_CHANNEL = 'appsc-live-classroom';
+    var liveChannel = null;
+    var liveAudioUnlocked = false;
+    var pendingLivePayload = null;
+    var activeLivePayload = null;
+
+    function updateStudentLiveBanner(text, show) {
+      var banner = document.getElementById('liveSyncBanner');
+      var txtEl = document.getElementById('liveSyncText');
+      if (txtEl && text) txtEl.textContent = text;
+      if (banner) {
+        if (show) banner.classList.add('show');
+        else banner.classList.remove('show');
+      }
+    }
+
+    function showLiveUnlockBanner(show) {
+      var el = document.getElementById('liveAudioUnlockBanner');
+      if (!el) return;
+      if (show) el.classList.add('show');
+      else el.classList.remove('show');
+    }
+
+    function dismissLiveBanner() {
+      updateStudentLiveBanner('', false);
+    }
+
+    function extractLiveTextChunks(rawHtml) {
+      var chunks = [];
+      var splitter = (window.CSTTS && window.CSTTS.splitIntoMicroChunks)
+        ? window.CSTTS.splitIntoMicroChunks
+        : function(t) { return [t]; };
+      try {
+        var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar').forEach(function(n) { n.remove(); });
+        var blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td');
+        if (blocks.length) {
+          blocks.forEach(function(b) {
+            var tx = (b.textContent || '').replace(/\s+/g, ' ').trim();
+            if (tx) splitter(tx, 120).forEach(function(mc) { chunks.push(mc); });
+          });
+        } else {
+          var bodyTxt = (doc.body && doc.body.textContent ? doc.body.textContent : '').replace(/\s+/g, ' ').trim();
+          if (bodyTxt) chunks = splitter(bodyTxt, 120);
+        }
+      } catch (e) {
+        var stripped = String(rawHtml || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (stripped) chunks = splitter(stripped, 120);
+      }
+      return chunks;
+    }
+
+    function displaySyncedChapter(payload) {
+      if (!payload) return null;
+      var targetSub = mapKeyToSubject(payload.subject || sub || 'History');
+      studyType = 'theory';
+      sub = targetSub;
+      subCategory = 'ALL';
+      buildDynamicSubCategories();
+      refreshUI();
+
+      // Match existing rendered chapter container by chapterId or title
+      var candidates = document.querySelectorAll('#content-area [data-theory="true"]');
+      var matched = null;
+      var targetId = String(payload.chapterId || '').trim();
+      var targetTitle = String(payload.title || '').trim().toLowerCase();
+
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        var cid = String(el.getAttribute('data-chapter-id') || '').trim();
+        var ctitle = String(el.getAttribute('data-chapter-title') || '').trim().toLowerCase();
+        if ((targetId && cid === targetId) || (targetTitle && ctitle === targetTitle)) {
+          matched = el;
+          break;
+        }
+      }
+
+      if (matched) {
+        window.tog(matched.id, true);
+        if (payload.content && !SYL_CONTENT_MAP[matched.id]) {
+          var bodyEl = matched.querySelector('.theory-body') || matched;
+          bodyEl.innerHTML = payload.content;
+        }
+      } else {
+        // Chapter not yet in cached DB.theory — inject a temporary synced Theory card
+        var ca = document.getElementById('content-area');
+        if (ca) {
+          var tmpId = 'live_synced_chapter';
+          var existingTmp = document.getElementById(tmpId);
+          if (existingTmp) existingTmp.remove();
+          var wrap = document.createElement('div');
+          wrap.id = tmpId;
+          var head = document.createElement('div');
+          head.className = 'ch-row';
+          head.style.background = 'linear-gradient(135deg,#dc2626,#991b1b)';
+          head.innerHTML = '<span>📡 LIVE: ' + (String(payload.title || 'Live Theory Chapter').replace(/</g, '&lt;').replace(/>/g, '&gt;')) + '</span><span class="badge-pill">Live Broadcast</span>';
+          var box = document.createElement('div');
+          box.id = 'live_synced_body';
+          box.className = 'ch-content theory-content show';
+          box.setAttribute('data-theory', 'true');
+          box.setAttribute('data-chapter-id', targetId || 'live');
+          box.setAttribute('data-chapter-title', String(payload.title || 'Live Theory Chapter'));
+          var bodyDiv = document.createElement('div');
+          bodyDiv.className = 'theory-body';
+          bodyDiv.innerHTML = payload.content || '';
+          box.appendChild(bodyDiv);
+          wrap.appendChild(head);
+          wrap.appendChild(box);
+          ca.appendChild(wrap);
+          matched = box;
+        }
+      }
+
+      if (matched && typeof matched.scrollIntoView === 'function') {
+        try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      }
+      return matched;
+    }
+
+    function playLivePayload(payload, containerEl) {
+      if (!payload || !window.CSTTS) return;
+      var lang = payload.lang || 'en-IN';
+      var rate = (typeof payload.rate === 'number' && !isNaN(payload.rate)) ? payload.rate : 1.0;
+
+      window.CSTTS.setLanguage(lang);
+      window.CSTTS.setRate(rate);
+
+      var raw = payload.content || '';
+      if (containerEl && !/<!doctype|<html/i.test(raw)) {
+        window.CSTTS.playContainer(containerEl, { lang: lang, rate: rate });
+      } else {
+        var chunks = extractLiveTextChunks(raw || payload.title || '');
+        if (chunks.length) {
+          window.CSTTS.playTextQueue(chunks, 0);
+        }
+      }
+    }
+
+    function handleLiveTtsSync(payload) {
+      if (!payload || typeof payload !== 'object' || !payload.action) return;
+      activeLivePayload = payload;
+      var label = (payload.subject ? payload.subject + ' — ' : '') + (payload.title || 'Theory Chapter');
+
+      if (payload.action === 'play') {
+        pendingLivePayload = payload;
+        var containerEl = displaySyncedChapter(payload);
+        updateStudentLiveBanner('🔴 LIVE: ' + label, true);
+        if (liveAudioUnlocked) {
+          showLiveUnlockBanner(false);
+          playLivePayload(payload, containerEl);
+        } else {
+          showLiveUnlockBanner(true);
+        }
+      } else if (payload.action === 'pause') {
+        updateStudentLiveBanner('⏸ PAUSED: ' + label, true);
+        if (window.CSTTS && typeof window.CSTTS.pauseSpeech === 'function') {
+          window.CSTTS.pauseSpeech();
+        }
+      } else if (payload.action === 'resume') {
+        updateStudentLiveBanner('🔴 LIVE: ' + label, true);
+        if (window.CSTTS && typeof window.CSTTS.resumeSpeech === 'function') {
+          var st = window.CSTTS.getState ? window.CSTTS.getState() : { isPlaying: false };
+          if (st.isPlaying) {
+            window.CSTTS.resumeSpeech();
+          } else if (liveAudioUnlocked && pendingLivePayload) {
+            var el = displaySyncedChapter(pendingLivePayload);
+            playLivePayload(pendingLivePayload, el);
+          } else if (pendingLivePayload) {
+            showLiveUnlockBanner(true);
+          }
+        }
+      } else if (payload.action === 'stop') {
+        pendingLivePayload = null;
+        showLiveUnlockBanner(false);
+        updateStudentLiveBanner('⏹ Live session ended: ' + label, true);
+        if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') {
+          window.CSTTS.stopAllSpeech();
+        }
+      }
+    }
+
+    function enableLiveAudioAndSync() {
+      liveAudioUnlocked = true;
+      showLiveUnlockBanner(false);
+      // Warm up Web Speech API inside direct user gesture
+      try {
+        if (window.speechSynthesis && typeof window.SpeechSynthesisUtterance !== 'undefined') {
+          var unlockU = new window.SpeechSynthesisUtterance('');
+          unlockU.volume = 0;
+          window.speechSynthesis.speak(unlockU);
+        }
+      } catch (e) {}
+
+      var targetPayload = pendingLivePayload || activeLivePayload;
+      if (targetPayload && (targetPayload.action === 'play' || targetPayload.action === 'resume')) {
+        var el = displaySyncedChapter(targetPayload);
+        playLivePayload(targetPayload, el);
+      }
+    }
+
+    window.addEventListener('cs-tts-autoplay-blocked', function() {
+      liveAudioUnlocked = false;
+      if (pendingLivePayload || activeLivePayload) {
+        showLiveUnlockBanner(true);
+      }
+    });
+
+    async function subscribeToLiveClassroom() {
+      if (liveChannel) return liveChannel;
+      try {
+        var client = await window.supabaseReady;
+        if (!client || typeof client.channel !== 'function') return null;
+        liveChannel = client.channel(APPSC_LIVE_CHANNEL);
+        liveChannel.on('broadcast', { event: 'tts-sync' }, function(msg) {
+          var payload = (msg && msg.payload) ? msg.payload : msg;
+          handleLiveTtsSync(payload);
+        });
+        liveChannel.subscribe(function(status) {
+          console.log('[APPSC Live] Student subscription status:', status);
+        });
+      } catch (err) {
+        console.error('[APPSC Live] Student subscribe error:', err);
+      }
+      return liveChannel;
+    }
+
     // ==================== INITIALIZE INSTANTLY ====================
     async function initApp(){
       await fastLoadAllAPPSCData();
       refreshUI();
+      subscribeToLiveClassroom();
     }
     window.addEventListener('DOMContentLoaded', initApp);
   </script>

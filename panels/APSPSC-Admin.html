@@ -145,7 +145,62 @@
       .toolbar { flex-direction: column; }
       .subj-header-bar, .topic-drop-bar { flex-direction: column; align-items: flex-start; gap: 6px; }
     }
+    .live-classroom-bar {
+      background: linear-gradient(135deg, rgba(220, 38, 38, 0.14), rgba(15, 23, 42, 0.92));
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      border-radius: 10px;
+      padding: 12px 15px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .live-dot {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #64748b;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .live-dot.connected { background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.8); }
+    .live-dot.broadcasting { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.9); }
+    .live-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .live-select {
+      background: var(--srf);
+      color: var(--txt);
+      border: 1px solid var(--brd);
+      border-radius: 20px;
+      padding: 5px 10px;
+      font-size: .78rem;
+      font-weight: 700;
+      font-family: var(--font);
+    }
+    .theory-preview {
+      display: none;
+      margin: 0 0 10px;
+      padding: 14px 16px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--brd);
+      border-radius: 0 0 8px 8px;
+      line-height: 1.75;
+      color: var(--txt);
+      overflow-x: auto;
+    }
+    body.light-mode .theory-preview { background: #f8fafc; color: #0f172a; }
+    .theory-preview.show { display: block; }
+    .theory-upload-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
   </style>
+  <link rel="stylesheet" href="/css/cs-tts.css">
+  <script src="/js/cs-tts.js" defer></script>
 </head>
 <body class="protected-mode">
 <script src="/supabase-client.js"></script>
@@ -177,12 +232,12 @@
     <div id="shell" class="shell">
       <div class="banner" style="background:linear-gradient(135deg,#f59e0b,#ef4444);">
         <h1>⚙️ APPSC Admin Control Panel</h1>
-        <p>Manage APPSC Quiz, Syllabus &amp; Essay Content</p>
+        <p>Manage APPSC Quiz, Theory &amp; Essay Content</p>
       </div>
-      <!-- ✅ TAB ORDER: 1. Quiz -> 2. Syllabus -> 3. Essay -> 4. Users -> 5. Settings -->
+      <!-- ✅ TAB ORDER: 1. Quiz -> 2. Theory -> 3. Essay -> 4. Users -> 5. Settings -->
       <div class="admin-tabs" id="admin-tabs">
         <button class="admin-tab-btn active" onclick="window.switchTab('quiz', event)">📝 Quiz</button>
-        <button class="admin-tab-btn" onclick="window.switchTab('syllabus', event)">📖 Syllabus</button>
+        <button class="admin-tab-btn" onclick="window.switchTab('theory', event)">📖 Theory</button>
         <button class="admin-tab-btn" onclick="window.switchTab('essay', event)">✍️ Essay Writing</button>
         <button class="admin-tab-btn" onclick="window.switchTab('users', event)">👥 Users</button>
         <button class="admin-tab-btn" onclick="window.switchTab('settings', event)">⚙️ Settings</button>
@@ -412,9 +467,10 @@
         });
         return idx;
       }
-      if (key === 'appscSyllabus' || key === 'appscEssay') {
-        var mType = (key === 'appscEssay') ? 'essay' : 'syllabus';
-        var sRes = await db.from('study_materials').select('*').eq('course', 'appsc').eq('material_type', mType).limit(1000);
+      if (key === 'appscSyllabus' || key === 'appscTheory' || key === 'appscEssay') {
+        var sRes = (key === 'appscEssay')
+          ? await db.from('study_materials').select('*').eq('course', 'appsc').eq('material_type', 'essay').limit(1000)
+          : await db.from('study_materials').select('*').eq('course', 'appsc').in('material_type', ['syllabus', 'theory']).limit(1000);
         var sRows = (sRes && sRes.data) || [];
         var sMap = {};
         sRows.forEach(function(r) {
@@ -423,6 +479,8 @@
           var rawSubj = r.subject || m.subject || 'History';
           sMap[k] = {
             id: r.id,
+            key: k,
+            materialType: r.material_type || (key === 'appscEssay' ? 'essay' : 'syllabus'),
             title: r.title || m.title || 'Untitled',
             group: r.group_name || m.group || 'Group 1',
             stage: r.stage || m.stage || 'Prelims',
@@ -478,10 +536,276 @@
     var DEFAULT_ADMIN_ID = 'admin', DEFAULT_ADMIN_PASS = 'admin123', adminPhone = 'admin';
     var settings = { loginEnabled: true, users: {}, adminPass: DEFAULT_ADMIN_PASS, copyEnabled: false };
     var currentTab = 'quiz';
-    var allData = { syllabus: {}, essay: {}, quiz: {} }, csvRows = [], selectedItems = {};
+    var allData = { theory: {}, essay: {}, quiz: {} }, csvRows = [], selectedItems = {};
+    allData.syllabus = allData.theory;
     var currentFilters = { subject: 'ALL', subSubject: 'ALL', sort: 'manual' };
     window.skippedRowsData = "";
     window.currentEditingQs = null;
+
+    // ============ LIVE CLASSROOM (REALTIME ADMIN -> STUDENT SYNC) ============
+    var APPSC_LIVE_CHANNEL = 'appsc-live-classroom';
+    var liveChannel = null;
+    var liveChannelConnected = false;
+    var liveSyncEnabled = true;
+    var liveActiveChapter = null; // { subject, chapterId, title, content, action, lang, rate }
+    var isHandlingBroadcastMirror = false;
+
+    async function initLiveClassroomChannel() {
+      if (liveChannel) return liveChannel;
+      try {
+        var client = await window.supabaseReady;
+        if (!client || typeof client.channel !== 'function') return null;
+        liveChannel = client.channel(APPSC_LIVE_CHANNEL, {
+          config: { broadcast: { self: false } }
+        });
+        liveChannel.subscribe(function(status) {
+          liveChannelConnected = (status === 'SUBSCRIBED');
+          updateLiveStatusUI();
+        });
+      } catch (err) {
+        console.error('[APPSC Live] Channel init error:', err);
+      }
+      return liveChannel;
+    }
+
+    async function broadcastLiveTts(action, chapterMeta) {
+      if (!liveSyncEnabled && action !== 'stop') return;
+      var meta = chapterMeta || liveActiveChapter;
+      if (!meta) return;
+
+      var ttsState = (window.CSTTS && typeof window.CSTTS.getState === 'function')
+        ? window.CSTTS.getState()
+        : { lang: 'en-IN', rate: 1.0 };
+
+      var langEl = document.getElementById('liveLangSel');
+      var rateEl = document.getElementById('liveRateSel');
+      var langVal = (langEl && langEl.value) ? langEl.value : (meta.lang || ttsState.lang || 'en-IN');
+      var rateVal = (rateEl && rateEl.value) ? parseFloat(rateEl.value) : (meta.rate || ttsState.rate || 1.0);
+      if (isNaN(rateVal)) rateVal = 1.0;
+
+      var payload = {
+        subject: meta.subject || 'History',
+        chapterId: String(meta.chapterId || ''),
+        title: meta.title || 'Untitled',
+        content: meta.content || '',
+        action: action,
+        lang: langVal,
+        rate: rateVal,
+        timestamp: Date.now()
+      };
+
+      liveActiveChapter = payload;
+      updateLiveStatusUI();
+
+      try {
+        var ch = await initLiveClassroomChannel();
+        if (ch) {
+          await ch.send({
+            type: 'broadcast',
+            event: 'tts-sync',
+            payload: payload
+          });
+        }
+      } catch (err) {
+        console.error('[APPSC Live] Broadcast error:', err);
+      }
+    }
+
+    function updateLiveStatusUI() {
+      var dot = document.getElementById('liveStatusDot');
+      var txt = document.getElementById('liveStatusText');
+      if (!dot || !txt) return;
+      dot.classList.remove('connected', 'broadcasting');
+      if (liveActiveChapter && (liveActiveChapter.action === 'play' || liveActiveChapter.action === 'resume')) {
+        dot.classList.add('broadcasting');
+        txt.textContent = 'LIVE: ' + liveActiveChapter.subject + ' — ' + liveActiveChapter.title;
+      } else if (liveActiveChapter && liveActiveChapter.action === 'pause') {
+        dot.classList.add('connected');
+        txt.textContent = 'PAUSED: ' + liveActiveChapter.title;
+      } else if (liveChannelConnected) {
+        dot.classList.add('connected');
+        txt.textContent = 'Live Classroom Ready';
+      } else {
+        txt.textContent = 'Connecting Live Classroom...';
+      }
+    }
+
+    function extractReadableChunksFromHtml(rawHtml) {
+      var chunks = [];
+      var splitter = (window.CSTTS && window.CSTTS.splitIntoMicroChunks)
+        ? window.CSTTS.splitIntoMicroChunks
+        : function(t) { return [t]; };
+      try {
+        var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar').forEach(function(n) { n.remove(); });
+        var blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td');
+        if (blocks.length) {
+          blocks.forEach(function(b) {
+            var tx = (b.textContent || '').replace(/\s+/g, ' ').trim();
+            if (tx) splitter(tx, 120).forEach(function(mc) { chunks.push(mc); });
+          });
+        } else {
+          var bodyTxt = (doc.body && doc.body.textContent ? doc.body.textContent : '').replace(/\s+/g, ' ').trim();
+          if (bodyTxt) chunks = splitter(bodyTxt, 120);
+        }
+      } catch (e) {
+        var stripped = String(rawHtml || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (stripped) chunks = splitter(stripped, 120);
+      }
+      return chunks;
+    }
+
+    window.toggleLiveSync = function(checked) {
+      liveSyncEnabled = !!checked;
+      toast(liveSyncEnabled ? '📡 Live Classroom sync ON' : 'Live Classroom sync OFF', 'info');
+    };
+
+    window.changeLiveLang = function(lang) {
+      if (window.CSTTS && typeof window.CSTTS.setLanguage === 'function') {
+        window.CSTTS.setLanguage(lang);
+      }
+      if (liveActiveChapter) {
+        liveActiveChapter.lang = lang;
+        if (liveActiveChapter.action === 'play' || liveActiveChapter.action === 'resume') {
+          broadcastLiveTts('play', liveActiveChapter);
+        }
+      }
+    };
+
+    window.changeLiveRate = function(rate) {
+      var num = parseFloat(rate) || 1.0;
+      if (window.CSTTS && typeof window.CSTTS.setRate === 'function') {
+        window.CSTTS.setRate(num);
+      }
+      if (liveActiveChapter) {
+        liveActiveChapter.rate = num;
+        if (liveActiveChapter.action === 'play' || liveActiveChapter.action === 'resume') {
+          broadcastLiveTts('play', liveActiveChapter);
+        }
+      }
+    };
+
+    window.livePlayChapter = async function(key) {
+      var item = allData[currentTab] && allData[currentTab][key];
+      if (!item) return;
+
+      var langEl = document.getElementById('liveLangSel');
+      var rateEl = document.getElementById('liveRateSel');
+      var langVal = (langEl && langEl.value) ? langEl.value : 'en-IN';
+      var rateVal = (rateEl && rateEl.value) ? parseFloat(rateEl.value) : 1.0;
+
+      // Expand preview container so data-theory="true" TTS spotlight is visible
+      var prevId = 'th_prev_' + String(key).replace(/[^a-zA-Z0-9_-]/g, '_');
+      var prevEl = document.getElementById(prevId);
+      if (prevEl && !prevEl.classList.contains('show')) {
+        prevEl.classList.add('show');
+        prevEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      var meta = {
+        subject: item.subject || 'History',
+        chapterId: item.id || key,
+        title: item.title || 'Untitled',
+        content: item.content || '',
+        lang: langVal,
+        rate: rateVal
+      };
+      liveActiveChapter = Object.assign({}, meta, { action: 'play', timestamp: Date.now() });
+
+      isHandlingBroadcastMirror = true;
+      try {
+        if (window.CSTTS) {
+          window.CSTTS.setLanguage(langVal);
+          window.CSTTS.setRate(rateVal);
+          if (prevEl && !/<!doctype|<html/i.test(item.content || '')) {
+            window.CSTTS.playContainer(prevEl, { lang: langVal, rate: rateVal });
+          } else {
+            var chunks = extractReadableChunksFromHtml(item.content || item.title || '');
+            if (chunks.length) window.CSTTS.playTextQueue(chunks, 0);
+          }
+        }
+      } finally {
+        isHandlingBroadcastMirror = false;
+      }
+
+      await broadcastLiveTts('play', meta);
+      toast('📡 Broadcasting: ' + meta.title, 'success');
+    };
+
+    window.liveControl = async function(action) {
+      isHandlingBroadcastMirror = true;
+      try {
+        if (window.CSTTS) {
+          if (action === 'pause' && window.CSTTS.pauseSpeech) window.CSTTS.pauseSpeech();
+          else if (action === 'resume' && window.CSTTS.resumeSpeech) window.CSTTS.resumeSpeech();
+          else if (action === 'stop' && window.CSTTS.stopAllSpeech) window.CSTTS.stopAllSpeech();
+          else if (action === 'play' && liveActiveChapter) {
+            var chunks = extractReadableChunksFromHtml(liveActiveChapter.content || liveActiveChapter.title || '');
+            if (chunks.length) window.CSTTS.playTextQueue(chunks, 0);
+          }
+        }
+      } finally {
+        isHandlingBroadcastMirror = false;
+      }
+      await broadcastLiveTts(action, liveActiveChapter);
+    };
+
+    // Mirror Admin clicks inside the floating #floatingTtsBar to connected students
+    window.addEventListener('cs-tts-state', function(ev) {
+      if (isHandlingBroadcastMirror || !liveSyncEnabled || !liveActiveChapter) return;
+      var detail = ev && ev.detail ? ev.detail : null;
+      if (!detail || !detail.action) return;
+      if (detail.action === 'pause' || detail.action === 'resume' || detail.action === 'stop') {
+        broadcastLiveTts(detail.action, liveActiveChapter);
+      }
+    });
+
+    window.handleTheoryFileUpload = function(ev) {
+      var file = ev && ev.target && ev.target.files ? ev.target.files[0] : null;
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function(e) {
+        var text = String((e && e.target && e.target.result) || '');
+        var titleEl = document.getElementById('tu-title');
+        var contentEl = document.getElementById('tu-content');
+        if (titleEl && !titleEl.value.trim()) {
+          titleEl.value = file.name.replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' ').trim();
+        }
+        if (contentEl) contentEl.value = text;
+        toast('Loaded ' + file.name + ' — click Save Theory Chapter', 'info');
+      };
+      reader.readAsText(file);
+    };
+
+    window.saveQuickTheoryUpload = async function() {
+      var group = document.getElementById('tu-group').value;
+      var stage = document.getElementById('tu-stage').value;
+      var subject = document.getElementById('tu-subject').value;
+      var chapter = (document.getElementById('tu-chapter').value || '').trim() || subject;
+      var title = (document.getElementById('tu-title').value || '').trim();
+      var content = document.getElementById('tu-content').value || '';
+
+      if (!title || !content.trim()) {
+        toast('Title and Theory content are required', 'error');
+        return;
+      }
+
+      var item = {
+        title: title,
+        group: group,
+        stage: stage,
+        subject: subject,
+        subSubject: chapter,
+        topic: title,
+        content: content,
+        order: Date.now()
+      };
+      var finalKey = 'appsc_' + Date.now();
+      allData.theory[finalKey] = item;
+      await saveDB('appscSyllabus/' + finalKey, item);
+      toast('✅ Theory chapter saved!', 'success');
+      window.refreshUI();
+    };
 
     window.initTheme = function() {
       var t = localStorage.getItem('cs_ad_th') || 'dark', b = document.getElementById('theme-toggle');
@@ -540,7 +864,8 @@
     }
 
     window.switchTab = function(tab, ev) {
-      currentTab = tab; csvRows = []; selectedItems = {};
+      currentTab = (tab === 'syllabus') ? 'theory' : tab;
+      csvRows = []; selectedItems = {};
       currentFilters = { subject: 'ALL', subSubject: 'ALL', sort: 'manual' };
       var btns = document.querySelectorAll('.admin-tab-btn');
       for (var i = 0; i < btns.length; i++) btns[i].classList.remove('active');
@@ -580,12 +905,13 @@
       if (currentTab === 'users') { window.renderUsers(); return; }
       if (currentTab === 'settings') { window.renderSettings(); return; }
 
-      var refMap = { 'syllabus': 'appscSyllabus', 'essay': 'appscEssay', 'quiz': 'appscQuestionBank_index' };
+      var refMap = { 'theory': 'appscTheory', 'syllabus': 'appscTheory', 'essay': 'appscEssay', 'quiz': 'appscQuestionBank_index' };
       ac.innerHTML = '<div style="padding:40px;text-align:center;"><span class="spinner"></span> Loading Data...</div>';
 
       try {
         const data = await fetchDB(refMap[currentTab]);
         allData[currentTab] = data || {};
+        if (currentTab === 'theory') allData.syllabus = allData.theory;
         window.renderContent(currentTab);
       } catch (err) {
         ac.innerHTML = '<div style="padding:40px;text-align:center;color:#ef4444;"><p>⚠️ Error loading data</p><button class="btn btn-blue btn-sm" onclick="window.refreshUI()">🔄 Retry</button></div>';
@@ -606,7 +932,44 @@
 
     // ============ RENDER CONTENT WITH COLLAPSIBLE ALTERNATING LIGHT/DARK TOPICS ============
     window.renderContent = function(dk) {
-      var ac = document.getElementById('admin-content'), data = allData[dk] || {}, keys = Object.keys(data), isQuiz = (dk === 'quiz'), isEssay = (dk === 'essay'), h = '';
+      var ac = document.getElementById('admin-content'), data = allData[dk] || {}, keys = Object.keys(data), isQuiz = (dk === 'quiz'), isEssay = (dk === 'essay'), isTheory = (dk === 'theory' || dk === 'syllabus'), h = '';
+
+      if (isTheory) {
+        var curLiveLang = (liveActiveChapter && liveActiveChapter.lang) ? liveActiveChapter.lang : ((window.CSTTS && window.CSTTS.getState) ? window.CSTTS.getState().lang : 'en-IN');
+        var curLiveRate = (liveActiveChapter && liveActiveChapter.rate) ? liveActiveChapter.rate : ((window.CSTTS && window.CSTTS.getState) ? window.CSTTS.getState().rate : 1.0);
+        h += '<div class="live-classroom-bar notranslate" translate="no">'
+          + '<div><span class="live-dot' + (liveActiveChapter && (liveActiveChapter.action === 'play' || liveActiveChapter.action === 'resume') ? ' broadcasting' : (liveChannelConnected ? ' connected' : '')) + '" id="liveStatusDot"></span>'
+          + '<strong id="liveStatusText">' + (liveActiveChapter ? escHTML((liveActiveChapter.action === 'pause' ? 'PAUSED: ' : 'LIVE: ') + liveActiveChapter.title) : (liveChannelConnected ? 'Live Classroom Ready' : 'Connecting Live Classroom...')) + '</strong></div>'
+          + '<div class="live-controls">'
+          + '<label style="font-size:.78rem;font-weight:700;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" ' + (liveSyncEnabled ? 'checked' : '') + ' onchange="window.toggleLiveSync(this.checked)" style="accent-color:#ef4444;"> Broadcast Live</label>'
+          + '<select id="liveLangSel" class="live-select" onchange="window.changeLiveLang(this.value)" title="Broadcast Language">'
+          + '<option value="en-IN"' + (curLiveLang === 'en-IN' ? ' selected' : '') + '>English (IN)</option>'
+          + '<option value="en-US"' + (curLiveLang === 'en-US' ? ' selected' : '') + '>English (US)</option>'
+          + '<option value="te-IN"' + (curLiveLang === 'te-IN' ? ' selected' : '') + '>Telugu (te-IN)</option>'
+          + '</select>'
+          + '<select id="liveRateSel" class="live-select" onchange="window.changeLiveRate(this.value)" title="Broadcast Speed">'
+          + [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0].map(function(r) { return '<option value="' + r + '"' + (Math.abs(r - curLiveRate) < 0.01 ? ' selected' : '') + '>' + r + 'x</option>'; }).join('')
+          + '</select>'
+          + '<button class="btn btn-orange btn-xs" onclick="window.liveControl(\'pause\')">⏸ Pause</button>'
+          + '<button class="btn btn-green btn-xs" onclick="window.liveControl(\'resume\')">▶ Resume</button>'
+          + '<button class="btn btn-red btn-xs" onclick="window.liveControl(\'stop\')">⏹ Stop</button>'
+          + '</div></div>';
+
+        var defSubj = currentFilters.subject !== 'ALL' ? currentFilters.subject : APPSC_SUBJECTS[0];
+        h += '<div class="csv-box"><h3>📖 Upload Theory Chapter (Subject-wise &amp; Chapter-wise)</h3>'
+          + '<div class="theory-upload-grid">'
+          + '<select id="tu-group" class="form-inp" style="margin-bottom:0;">' + APPSC_GROUPS.map(function(g) { return '<option>' + g + '</option>'; }).join('') + '</select>'
+          + '<select id="tu-stage" class="form-inp" style="margin-bottom:0;">' + APPSC_STAGES.map(function(s) { return '<option>' + s + '</option>'; }).join('') + '</select>'
+          + '<select id="tu-subject" class="form-inp" style="margin-bottom:0;">' + APPSC_SUBJECTS.map(function(s) { return '<option' + (s === defSubj ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select>'
+          + '<input id="tu-chapter" class="form-inp" style="margin-bottom:0;" placeholder="Chapter / Topic (e.g. Ancient)">'
+          + '</div>'
+          + '<div class="theory-upload-grid">'
+          + '<input id="tu-title" class="form-inp" style="margin-bottom:0;" placeholder="Theory Chapter Title *">'
+          + '<input type="file" id="tu-file" class="form-inp" style="margin-bottom:0;padding:8px;" accept=".html,.htm,.txt,.md,text/*" onchange="window.handleTheoryFileUpload(event)">'
+          + '</div>'
+          + '<textarea id="tu-content" class="form-inp" style="min-height:90px;" placeholder="Paste HTML/text Theory content or pick a file above..."></textarea>'
+          + '<button class="btn btn-green btn-sm" onclick="window.saveQuickTheoryUpload()">💾 Save Theory Chapter</button></div>';
+      }
 
       if (isQuiz) {
         h += '<div class="csv-box"><h3>📥 Bulk Upload APPSC Quiz (CSV/JSON/TXT)</h3>';
@@ -733,10 +1096,19 @@
                 if (item.group) h += '<span class="tag tag-green" style="margin-left:8px;">' + sanitizeHTML(item.group) + '</span>';
                 if (item.stage) h += '<span class="tag tag-orange" style="margin-left:4px;">' + sanitizeHTML(item.stage) + '</span>';
                 h += '<span class="tag tag-blue" style="margin-left:4px;">' + sanitizeHTML(subjName) + '</span>';
-                h += '</div><div style="display:flex;gap:6px;">';
+                h += '</div><div style="display:flex;gap:6px;flex-wrap:wrap;">';
+                if (isTheory) {
+                  var prevId = 'th_prev_' + String(k).replace(/[^a-zA-Z0-9_-]/g, '_');
+                  h += '<button class="btn btn-teal btn-xs" onclick="window.togCollapse(\'' + prevId + '\')">👁 Preview</button>';
+                  h += '<button class="btn btn-green btn-xs" onclick="window.livePlayChapter(\'' + jsK + '\')">📡 Live Play</button>';
+                }
                 h += '<button class="btn btn-blue btn-xs" onclick="window.editGenericItem(\'' + jsK + '\')">✏️ Edit</button>';
                 h += '<button class="btn btn-red btn-xs" onclick="window.deleteSingle(\'' + jsK + '\')">🗑</button>';
                 h += '</div></div>';
+                if (isTheory) {
+                  var prevDomId = 'th_prev_' + String(k).replace(/[^a-zA-Z0-9_-]/g, '_');
+                  h += '<div id="' + prevDomId + '" class="theory-preview theory-content" data-theory="true" data-chapter-id="' + escHTML(String(item.id || k)) + '">' + (item.content || '<p style="color:var(--mut);">No content yet.</p>') + '</div>';
+                }
               }
             });
 
@@ -824,7 +1196,7 @@
       var ef = document.getElementById('editForm');
       ef.style.display = 'block';
       var isEssay = (currentTab === 'essay');
-      var formTitle = isEssay ? '➕ Add Essay Topic' : '➕ Add Syllabus Item';
+      var formTitle = isEssay ? '➕ Add Essay Topic' : '➕ Add Theory Chapter';
       var groupOptions = APPSC_GROUPS.map(function(g) { return '<option>' + g + '</option>'; }).join('');
       var stageOptions = APPSC_STAGES.map(function(s) { return '<option>' + s + '</option>'; }).join('');
       var subjectOptions = APPSC_SUBJECTS.map(function(s) { return '<option>' + s + '</option>'; }).join('');
@@ -833,6 +1205,7 @@
         '<div class="form-group"><label>Group *</label><select id="ef-group" class="form-inp">' + groupOptions + '</select></div>' +
         '<div class="form-group"><label>Stage *</label><select id="ef-stage" class="form-inp">' + stageOptions + '</select></div>' +
         '<div class="form-group"><label>Subject *</label><select id="ef-subject" class="form-inp">' + subjectOptions + '</select></div>' +
+        '<div class="form-group"><label>Chapter / Sub-Topic</label><input id="ef-subsubject" class="form-inp" placeholder="e.g. Ancient, Fundamental Rights..."></div>' +
         '<div class="form-group"><label>Title *</label><input id="ef-title" class="form-inp" placeholder="Enter title..."></div>' +
         '<div class="form-group"><label>Content (HTML allowed)</label><textarea id="ef-content" class="form-inp" style="min-height:200px;" placeholder="Enter content..."></textarea></div>' +
         '<button class="btn btn-green btn-sm" onclick="window.saveSyllabusOrEssay(null)">💾 Save</button> ' +
@@ -846,13 +1219,14 @@
       var ef = document.getElementById('editForm');
       ef.style.display = 'block';
       var isEssay = (currentTab === 'essay');
-      var formTitle = isEssay ? '✏️ Edit Essay' : '✏️ Edit Syllabus';
+      var formTitle = isEssay ? '✏️ Edit Essay' : '✏️ Edit Theory Chapter';
       var jsK = key.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
       ef.innerHTML = '<div class="card"><h3>' + formTitle + '</h3>' +
         '<div class="form-group"><label>Group</label><select id="ef-group" class="form-inp">' + APPSC_GROUPS.map(function(g) { return '<option ' + (item.group === g ? 'selected' : '') + '>' + g + '</option>'; }).join('') + '</select></div>' +
         '<div class="form-group"><label>Stage</label><select id="ef-stage" class="form-inp">' + APPSC_STAGES.map(function(s) { return '<option ' + (item.stage === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
         '<div class="form-group"><label>Subject</label><select id="ef-subject" class="form-inp">' + APPSC_SUBJECTS.map(function(s) { return '<option ' + (item.subject === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
+        '<div class="form-group"><label>Chapter / Sub-Topic</label><input id="ef-subsubject" class="form-inp" value="' + escHTML(item.subSubject || '') + '" placeholder="e.g. Ancient, Fundamental Rights..."></div>' +
         '<div class="form-group"><label>Title *</label><input id="ef-title" class="form-inp" value="' + escHTML(item.title || '') + '"></div>' +
         '<div class="form-group"><label>Content</label><textarea id="ef-content" class="form-inp" style="min-height:200px;">' + escHTML(item.content || '') + '</textarea></div>' +
         '<button class="btn btn-green btn-sm" onclick="window.saveSyllabusOrEssay(\'' + jsK + '\')">💾 Update</button> ' +
@@ -864,15 +1238,18 @@
       var group = document.getElementById('ef-group').value;
       var stage = document.getElementById('ef-stage').value;
       var subject = document.getElementById('ef-subject').value;
+      var subSubjectEl = document.getElementById('ef-subsubject');
+      var subSubject = (subSubjectEl && subSubjectEl.value.trim()) ? subSubjectEl.value.trim() : subject;
       var title = document.getElementById('ef-title').value;
       var content = document.getElementById('ef-content').value;
 
       if (!title || !group || !stage) { toast('Title, Group & Stage are required', 'error'); return; }
 
-      var item = { title: title, group: group, stage: stage, subject: subject, subSubject: subject, topic: title, content: content, order: Date.now() };
+      var item = { title: title, group: group, stage: stage, subject: subject, subSubject: subSubject, topic: title, content: content, order: Date.now() };
       var fbPath = currentTab === 'essay' ? 'appscEssay' : 'appscSyllabus';
       var finalKey = editingKey ? editingKey : "appsc_" + Date.now();
       allData[currentTab][finalKey] = item;
+      if (currentTab === 'theory') allData.syllabus = allData.theory;
 
       await saveDB(fbPath + '/' + finalKey, item);
       toast(editingKey ? 'Updated!' : 'Added!', 'success');
@@ -1368,6 +1745,7 @@
     // Initialize application workflow instantly!
     async function initApp() {
       window.applyCopyProtectionState();
+      initLiveClassroomChannel();
       window.refreshUI();
     }
     window.addEventListener('DOMContentLoaded', initApp);
