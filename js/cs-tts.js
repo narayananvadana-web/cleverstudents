@@ -2,12 +2,13 @@
    Clever Students — Global Web Speech API TTS Module
    File: js/cs-tts.js
    - Reusable, dependency-free Web Speech API engine
-   - Supports Telugu (te-IN) and English (en-IN / en-US)
+   - Supports en, te, hi, ta, ml, kn with IN/regional fallbacks
    - Floating control bar (#floatingTtsBar) with Play,
      Pause/Resume, Stop, Speed, and Language/Voice selector
    - Optional iframe postMessage sync
    - Auto-mount via DOMContentLoaded + MutationObserver for
      [data-theory="true"], .theory-section, .theory-content
+     plus per-paragraph Listen buttons (🔊)
    ========================================================= */
 
 (function (window, document) {
@@ -21,6 +22,7 @@
 
   var MOUNT_SELECTOR = '[data-theory="true"], .theory-section, .theory-content';
   var BLOCK_SELECTOR = 'h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag';
+  var PARA_SELECTOR = 'p, li, h1, h2, h3, h4, .concept-rule, .deep-explanation';
   var STORAGE_LANG_KEY = 'cs_tts_lang';
   var STORAGE_VOICE_KEY = 'cs_tts_voice';
   var STORAGE_RATE_KEY = 'cs_tts_rate';
@@ -35,6 +37,23 @@
     { value: 'ml-IN', label: 'Malayalam (ml-IN)' },
     { value: 'kn-IN', label: 'Kannada (kn-IN)' }
   ];
+  var SUPPORTED_LANG_MAP = {
+    en: 'en-in',
+    'en-in': 'en-in',
+    'en-us': 'en-us',
+    'en-gb': 'en-gb',
+    te: 'te-in',
+    'te-in': 'te-in',
+    hi: 'hi-in',
+    'hi-in': 'hi-in',
+    ta: 'ta-in',
+    'ta-in': 'ta-in',
+    ml: 'ml-in',
+    'ml-in': 'ml-in',
+    kn: 'kn-in',
+    'kn-in': 'kn-in'
+  };
+  var INDIC_BASES = ['te', 'hi', 'ta', 'ml', 'kn'];
 
   window._activeUtterance = window._activeUtterance || null;
 
@@ -47,6 +66,7 @@
   var sessionToken = 0;
 
   var activeContainer = null;
+  var activeBlock = null;
   var lastContainer = null;
   var activeIframeDomId = null;
   var activeIframeWindow = null;
@@ -79,7 +99,7 @@
   }
 
   // ---------------------------------------------------------
-  // 1. VOICE LOADING & SELECTION (Telugu te-IN + English en-IN/en-US)
+  // 1. VOICE LOADING & SELECTION (en, te, hi, ta, ml, kn + fallbacks)
   // ---------------------------------------------------------
   function loadVoices() {
     if (!synth || typeof synth.getVoices !== 'function') {
@@ -98,20 +118,19 @@
   function scoreVoice(voice, targetLocale) {
     var vLang = normalizeLocale(voice.lang);
     var vName = String(voice.name || '');
+    var base = targetLocale.split('-')[0];
     var score = 0;
 
     if (vLang === targetLocale) score += 20;
-    else if (vLang.indexOf(targetLocale.split('-')[0]) === 0) score += 10;
+    else if (vLang === base || vLang.indexOf(base + '-') === 0) score += 10;
 
-    if (targetLocale === 'en-in' || targetLocale === 'en') {
+    if (base === 'en') {
       if (vLang === 'en-in') score += 8;
       else if (vLang === 'en-us') score += 6;
       else if (vLang.indexOf('en-') === 0) score += 4;
-    }
-
-    if (targetLocale === 'te-in' || targetLocale === 'te') {
-      if (vLang === 'te-in') score += 12;
-      else if (vLang.indexOf('te') === 0) score += 8;
+    } else if (INDIC_BASES.indexOf(base) !== -1) {
+      if (vLang === base + '-in') score += 12;
+      else if (vLang === base || vLang.indexOf(base + '-') === 0) score += 8;
     }
 
     if (/natural|online|neural/i.test(vName)) score += 5;
@@ -141,25 +160,10 @@
     }
 
     var rawLang = normalizeLocale(langCode || selectedLang || 'en-IN');
-    var langMap = {
-      en: 'en-in',
-      'en-in': 'en-in',
-      'en-us': 'en-us',
-      te: 'te-in',
-      'te-in': 'te-in',
-      hi: 'hi-in',
-      'hi-in': 'hi-in',
-      ta: 'ta-in',
-      'ta-in': 'ta-in',
-      ml: 'ml-in',
-      'ml-in': 'ml-in',
-      kn: 'kn-in',
-      'kn-in': 'kn-in'
-    };
-    var target = langMap[rawLang] || rawLang || 'en-in';
+    var target = SUPPORTED_LANG_MAP[rawLang] || rawLang || 'en-in';
     var base = target.split('-')[0];
 
-    // 1. Exact locale or base language match
+    // 1. Exact locale or base language match (supports en, te, hi, ta, ml, kn & regional tags)
     var matching = availableVoices.filter(function (v) {
       var vl = normalizeLocale(v.lang);
       return vl === target || vl.indexOf(base + '-') === 0 || vl === base;
@@ -173,7 +177,7 @@
       });
     }
 
-    // 3. For Indic languages without native voice, fall back to Indian voices then English
+    // 3. For Indic/non-English languages without native voice, fall back to Indian regional voices then English
     if (!matching.length && base !== 'en') {
       matching = availableVoices.filter(function (v) {
         return normalizeLocale(v.lang).indexOf('-in') !== -1;
@@ -193,7 +197,7 @@
       return scoreVoice(b, target) - scoreVoice(a, target);
     });
 
-    return matching[0] || null;
+    return matching[0] || availableVoices[0] || null;
   }
 
   // ---------------------------------------------------------
@@ -571,6 +575,25 @@
   // ---------------------------------------------------------
   // 6. PLAYBACK ENGINE
   // ---------------------------------------------------------
+  function findDirectParaButton(el) {
+    if (!el || !el.children) return null;
+    for (var i = 0; i < el.children.length; i++) {
+      var child = el.children[i];
+      if (child && child.classList && child.classList.contains('cs-tts-para-btn')) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function resetParaButtons() {
+    document.querySelectorAll('.cs-tts-para-btn.cs-tts-playing').forEach(function (b) {
+      b.classList.remove('cs-tts-playing');
+      b.textContent = '🔊';
+      b.setAttribute('aria-pressed', 'false');
+    });
+  }
+
   function clearAllHighlights() {
     document.querySelectorAll('.tts-hl').forEach(function (n) {
       n.classList.remove('tts-hl');
@@ -583,6 +606,7 @@
       b.textContent = '🔊 Listen';
       b.setAttribute('aria-pressed', 'false');
     });
+    resetParaButtons();
   }
 
   function emitStateEvent(action) {
@@ -593,7 +617,8 @@
             action: action,
             lang: selectedLang,
             rate: selectedRate,
-            container: activeContainer
+            container: activeContainer,
+            block: activeBlock
           }
         }));
       }
@@ -636,6 +661,7 @@
     isPausedQueue = false;
     ttsQueue = [];
     currentChunkIdx = 0;
+    activeBlock = null;
     window._activeUtterance = null;
 
     if (synth) {
@@ -668,12 +694,14 @@
     var savedIframeId = activeIframeDomId;
     var savedIframeWin = activeIframeWindow;
     var savedContainer = activeContainer;
+    var savedBlock = activeBlock;
 
     stopAllSpeech(true);
 
     activeIframeDomId = savedIframeId;
     activeIframeWindow = savedIframeWin;
     activeContainer = savedContainer;
+    activeBlock = savedBlock;
 
     var list = Array.isArray(chunks) ? chunks : [];
     var offset = (typeof startIndex === 'number' && startIndex > 0) ? startIndex : 0;
@@ -722,11 +750,19 @@
     updateFloatingBarUI(text, true);
 
     if (item && item.el && item.box) {
+      activeBlock = item.el;
       item.box.classList.add('tts-reading-now');
       item.box.querySelectorAll('.tts-hl').forEach(function (n) {
         n.classList.remove('tts-hl');
       });
       item.el.classList.add('tts-hl');
+      resetParaButtons();
+      var paraBtn = findDirectParaButton(item.el);
+      if (paraBtn) {
+        paraBtn.classList.add('cs-tts-playing');
+        paraBtn.textContent = '⏹';
+        paraBtn.setAttribute('aria-pressed', 'true');
+      }
       try {
         item.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } catch (e) {}
@@ -791,13 +827,32 @@
   // ---------------------------------------------------------
   // 7. DOM EXTRACTION & AUTO-MOUNT
   // ---------------------------------------------------------
+  function getCleanBlockText(el) {
+    if (!el) return '';
+    if (typeof el.cloneNode === 'function') {
+      var clone = el.cloneNode(true);
+      if (clone.querySelectorAll) {
+        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, button, script, style').forEach(function (node) {
+          node.remove();
+        });
+      }
+      return (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    return (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
   function extractBlocks(container) {
-    var blocks = Array.prototype.slice.call(container.querySelectorAll(BLOCK_SELECTOR)).filter(function (el) {
-      if (el.closest('.cs-tts-mount-bar') || el.closest('#floatingTtsBar')) return false;
-      var txt = (el.textContent || '').trim();
-      return txt.length > 0;
+    var raw = Array.prototype.slice.call(container.querySelectorAll(BLOCK_SELECTOR));
+    var blocks = raw.filter(function (el) {
+      if (el.closest && (el.closest('.cs-tts-mount-bar') || el.closest('#floatingTtsBar'))) return false;
+      if (el.closest && el.closest(MOUNT_SELECTOR) !== container) return false;
+      // Avoid double-reading wrapper blocks whose child blocks are also matched
+      if (el.querySelector && el.querySelector(BLOCK_SELECTOR)) {
+        return false;
+      }
+      return getCleanBlockText(el).length > 0;
     });
-    if (!blocks.length) {
+    if (!blocks.length && getCleanBlockText(container).length > 0) {
       blocks = [container];
     }
     return blocks;
@@ -813,18 +868,25 @@
     var blocks = extractBlocks(container);
     var firstBlock = null;
     if (startEl && startEl !== container) {
-      firstBlock = startEl.matches(BLOCK_SELECTOR) ? startEl : startEl.querySelector(BLOCK_SELECTOR);
+      for (var k = 0; k < blocks.length; k++) {
+        if (blocks[k] === startEl || (startEl.contains && startEl.contains(blocks[k]))) {
+          firstBlock = blocks[k];
+          break;
+        }
+      }
+      if (!firstBlock && startEl.matches && startEl.matches(BLOCK_SELECTOR)) {
+        firstBlock = startEl;
+      } else if (!firstBlock && startEl.querySelector) {
+        firstBlock = startEl.querySelector(BLOCK_SELECTOR);
+      }
     }
     var startIdx = firstBlock ? Math.max(0, blocks.indexOf(firstBlock)) : 0;
+    activeBlock = blocks[startIdx] || firstBlock || null;
 
     var chunks = [];
     for (var i = startIdx; i < blocks.length; i++) {
       var block = blocks[i];
-      var clone = block.cloneNode(true);
-      clone.querySelectorAll('.cs-tts-mount-bar, button, script, style').forEach(function (node) {
-        node.remove();
-      });
-      var text = (clone.innerText || clone.textContent || '').trim();
+      var text = getCleanBlockText(block);
       if (!text) continue;
 
       var micro = splitIntoMicroChunks(text, 120);
@@ -839,37 +901,110 @@
     }
   }
 
-  function mountContainer(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (!el.matches || !el.matches(MOUNT_SELECTOR)) return false;
-    if (el.getAttribute('data-tts-mounted') === '1') return false;
+  function mountParagraphButton(block, container) {
+    if (!block || block.nodeType !== 1) return false;
+    if (!block.matches || !block.matches(PARA_SELECTOR)) return false;
+    if (block.getAttribute('data-tts-mounted') === '1') return false;
+    if (block.closest && (block.closest('.cs-tts-mount-bar') || block.closest('#floatingTtsBar'))) return false;
+    var owner = container || (block.closest ? block.closest(MOUNT_SELECTOR) : null);
+    if (!owner) return false;
+    if (block.closest && block.closest(MOUNT_SELECTOR) !== owner) return false;
+    if (findDirectParaButton(block)) {
+      block.setAttribute('data-tts-mounted', '1');
+      return false;
+    }
+    if (!getCleanBlockText(block)) return false;
 
-    el.setAttribute('data-tts-mounted', '1');
-
-    var bar = document.createElement('div');
-    bar.className = 'cs-tts-mount-bar notranslate';
-    bar.setAttribute('translate', 'no');
+    block.setAttribute('data-tts-mounted', '1');
 
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'cs-tts-trigger-btn';
-    btn.textContent = '🔊 Listen';
-    btn.setAttribute('aria-label', 'Listen to this theory section');
+    btn.className = 'cs-tts-para-btn notranslate';
+    btn.setAttribute('translate', 'no');
+    btn.textContent = '🔊';
+    btn.title = 'Listen from here';
+    btn.setAttribute('aria-label', 'Listen from this paragraph');
     btn.setAttribute('aria-pressed', 'false');
 
     btn.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      if (isPlayingQueue && activeContainer === el) {
+      var targetBox = owner || (block.closest ? block.closest(MOUNT_SELECTOR) : null);
+      if (!targetBox) return;
+      var sameBlockPlaying = isPlayingQueue && activeContainer === targetBox &&
+        (activeBlock === block || (block.contains && activeBlock && block.contains(activeBlock)));
+      if (sameBlockPlaying) {
         stopAllSpeech();
       } else {
-        playFromContainer(el, el);
+        playFromContainer(targetBox, block);
       }
     });
 
-    bar.appendChild(btn);
-    el.insertBefore(bar, el.firstChild);
+    if (block.tagName === 'LI' && block.children && block.insertBefore) {
+      var nestedList = null;
+      for (var c = 0; c < block.children.length; c++) {
+        var tag = block.children[c].tagName;
+        if (tag === 'UL' || tag === 'OL') {
+          nestedList = block.children[c];
+          break;
+        }
+      }
+      if (nestedList) {
+        block.insertBefore(btn, nestedList);
+        return true;
+      }
+    }
+
+    block.appendChild(btn);
     return true;
+  }
+
+  function mountParagraphButtons(container) {
+    if (!container || !container.querySelectorAll) return 0;
+    var count = 0;
+    var blocks = container.querySelectorAll(PARA_SELECTOR);
+    for (var i = 0; i < blocks.length; i++) {
+      if (mountParagraphButton(blocks[i], container)) count++;
+    }
+    return count;
+  }
+
+  function mountContainer(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (!el.matches || !el.matches(MOUNT_SELECTOR)) return false;
+
+    var mountedHeader = false;
+    if (el.getAttribute('data-tts-mounted') !== '1') {
+      el.setAttribute('data-tts-mounted', '1');
+
+      var bar = document.createElement('div');
+      bar.className = 'cs-tts-mount-bar notranslate';
+      bar.setAttribute('translate', 'no');
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cs-tts-trigger-btn';
+      btn.textContent = '🔊 Listen';
+      btn.setAttribute('aria-label', 'Listen to this theory section');
+      btn.setAttribute('aria-pressed', 'false');
+
+      btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (isPlayingQueue && activeContainer === el) {
+          stopAllSpeech();
+        } else {
+          playFromContainer(el, el);
+        }
+      });
+
+      bar.appendChild(btn);
+      el.insertBefore(bar, el.firstChild);
+      mountedHeader = true;
+    }
+
+    var mountedParas = mountParagraphButtons(el);
+    return mountedHeader || mountedParas > 0;
   }
 
   function mountAll(root) {
@@ -885,6 +1020,20 @@
       if (mountContainer(targets[i])) mountedCount++;
     }
 
+    // Also handle lazy-loaded paragraphs injected inside an already-mounted theory container
+    if (root && root.nodeType === 1 && root.closest) {
+      var owner = root.closest(MOUNT_SELECTOR);
+      if (owner) {
+        if (root.matches && root.matches(PARA_SELECTOR)) {
+          if (mountParagraphButton(root, owner)) mountedCount++;
+        }
+        var nestedParas = scope.querySelectorAll(PARA_SELECTOR);
+        for (var j = 0; j < nestedParas.length; j++) {
+          if (mountParagraphButton(nestedParas[j], owner)) mountedCount++;
+        }
+      }
+    }
+
     return mountedCount;
   }
 
@@ -897,9 +1046,12 @@
         var added = mutations[i].addedNodes;
         for (var j = 0; j < added.length; j++) {
           var node = added[j];
-          if (node && node.nodeType === 1) {
-            mountAll(node);
+          if (!node || node.nodeType !== 1) continue;
+          if (node.id === 'floatingTtsBar') continue;
+          if (node.classList && (node.classList.contains('cs-tts-mount-bar') || node.classList.contains('cs-tts-para-btn'))) {
+            continue;
           }
+          mountAll(node);
         }
       }
     });
@@ -910,7 +1062,7 @@
   // Click-to-read inside currently active theory container
   document.addEventListener('click', function (e) {
     if (!activeContainer || !isPlayingQueue) return;
-    if (e.target.closest('#floatingTtsBar') || e.target.closest('.cs-tts-mount-bar') || e.target.closest('button, a, input, select, textarea')) {
+    if (e.target.closest('#floatingTtsBar') || e.target.closest('.cs-tts-mount-bar') || e.target.closest('.cs-tts-para-btn') || e.target.closest('button, a, input, select, textarea')) {
       return;
     }
     if (!activeContainer.contains(e.target)) return;
@@ -990,7 +1142,8 @@
       voiceURI: selectedVoiceURI,
       isPlaying: isPlayingQueue,
       isPaused: isPausedQueue,
-      activeContainer: activeContainer
+      activeContainer: activeContainer,
+      activeBlock: activeBlock
     };
   }
 
@@ -998,7 +1151,7 @@
     if (opts && opts.lang) setLanguage(opts.lang);
     if (opts && opts.rate !== undefined) setRate(opts.rate);
     if (container) {
-      playFromContainer(container, container);
+      playFromContainer(container, (opts && opts.startEl) ? opts.startEl : container);
     }
   }
 
@@ -1021,7 +1174,10 @@
     setRate: setRate,
     getState: getState,
     playContainer: playContainer,
+    playFromContainer: playFromContainer,
     mountContainer: mountContainer,
+    mountParagraphButton: mountParagraphButton,
+    mountParagraphButtons: mountParagraphButtons,
     mountAll: mountAll,
     sendMessageToIframe: sendMessageToIframe
   };

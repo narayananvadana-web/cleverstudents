@@ -637,7 +637,7 @@
         : function(t) { return [t]; };
       try {
         var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
-        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar').forEach(function(n) { n.remove(); });
+        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar, .cs-tts-para-btn').forEach(function(n) { n.remove(); });
         var blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td');
         if (blocks.length) {
           blocks.forEach(function(b) {
@@ -946,6 +946,10 @@
           + '<option value="en-IN"' + (curLiveLang === 'en-IN' ? ' selected' : '') + '>English (IN)</option>'
           + '<option value="en-US"' + (curLiveLang === 'en-US' ? ' selected' : '') + '>English (US)</option>'
           + '<option value="te-IN"' + (curLiveLang === 'te-IN' ? ' selected' : '') + '>Telugu (te-IN)</option>'
+          + '<option value="hi-IN"' + (curLiveLang === 'hi-IN' ? ' selected' : '') + '>Hindi (hi-IN)</option>'
+          + '<option value="ta-IN"' + (curLiveLang === 'ta-IN' ? ' selected' : '') + '>Tamil (ta-IN)</option>'
+          + '<option value="ml-IN"' + (curLiveLang === 'ml-IN' ? ' selected' : '') + '>Malayalam (ml-IN)</option>'
+          + '<option value="kn-IN"' + (curLiveLang === 'kn-IN' ? ' selected' : '') + '>Kannada (kn-IN)</option>'
           + '</select>'
           + '<select id="liveRateSel" class="live-select" onchange="window.changeLiveRate(this.value)" title="Broadcast Speed">'
           + [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0].map(function(r) { return '<option value="' + r + '"' + (Math.abs(r - curLiveRate) < 0.01 ? ' selected' : '') + '>' + r + 'x</option>'; }).join('')

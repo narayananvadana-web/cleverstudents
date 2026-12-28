@@ -1230,7 +1230,7 @@
         : function(t) { return [t]; };
       try {
         var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
-        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar').forEach(function(n) { n.remove(); });
+        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar, .cs-tts-para-btn').forEach(function(n) { n.remove(); });
         var blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td');
         if (blocks.length) {
           blocks.forEach(function(b) {
