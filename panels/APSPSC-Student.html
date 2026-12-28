@@ -365,7 +365,7 @@
     var currentGroup = 'ALL', currentStage = 'ALL';
     var qActive = [], qIdx = 0, qTimer = null, qSec = 0, qAns = [], qSourceInfo = [];
 
-    // ==================== 8 APPSC SUBJECTS WITH ALTERNATING LIGHT & DARK SHADES ====================
+    // ==================== 9 APPSC SUBJECTS WITH ALTERNATING LIGHT & DARK SHADES ====================
     var SUBJECTS = [
       {
         id: 'History', name: 'History',
@@ -438,11 +438,22 @@
         subLightGrad: 'linear-gradient(135deg,#f87171,#ef4444)',
         subDarkGrad:  'linear-gradient(135deg,#b91c1c,#7f1d1d)',
         hasSubCats: true, subCats: []
+      },
+      {
+        id: 'Indian Society', name: 'Indian Society (భారతీయ సమాజం)',
+        grad: 'linear-gradient(135deg,#0891b2,#0e7490)',
+        lightGrad: 'linear-gradient(135deg,#06b6d4,#0891b2)',
+        darkGrad:  'linear-gradient(135deg,#155e75,#083344)',
+        subLightGrad: 'linear-gradient(135deg,#22d3ee,#06b6d4)',
+        subDarkGrad:  'linear-gradient(135deg,#0e7490,#164e63)',
+        hasSubCats: true, subCats: []
       }
     ];
 
     function mapKeyToSubject(raw) {
-      var k = String(raw || '').toLowerCase().replace(/[^a-z]/g, '');
+      var rawStr = String(raw || '');
+      var k = rawStr.toLowerCase().replace(/[^a-z]/g, '');
+      if (/భారతీయ\s*సమాజం|సమాజం/.test(rawStr) || k.indexOf('society') !== -1 || k.indexOf('social') !== -1 || k.indexOf('caste') !== -1 || k.indexOf('tribe') !== -1 || k.indexOf('tribal') !== -1 || k.indexOf('kinship') !== -1 || k.indexOf('marriage') !== -1 || k.indexOf('secular') !== -1 || k.indexOf('communal') !== -1 || k.indexOf('regionalism') !== -1) return 'Indian Society';
       if (k.indexOf('history') !== -1 || k.indexOf('culture') !== -1 || k.indexOf('freedom') !== -1 || k.indexOf('bifurcation') !== -1) return 'History';
       if (k.indexOf('polity') !== -1 || k.indexOf('governance') !== -1 || k.indexOf('constitution') !== -1 || k.indexOf('rights') !== -1 || k.indexOf('dpsp') !== -1 || k.indexOf('parliament') !== -1 || k.indexOf('judiciary') !== -1 || k.indexOf('ethics') !== -1) return 'India Polity';
       if (k.indexOf('econom') !== -1 || k.indexOf('agricultur') !== -1 || k.indexOf('industry') !== -1 || k.indexOf('budget') !== -1 || k.indexOf('poverty') !== -1 || k.indexOf('welfare') !== -1 || k.indexOf('planning') !== -1) return 'Economy';
@@ -723,6 +734,7 @@
       {text:'🌿 Environment, Ecology & Disaster Mgmt',action:function(){selectSubject('Ecology & Environment');}},
       {text:'📰 Current Affairs - National & A.P.',action:function(){selectSubject('Current Affairs');}},
       {text:'🧠 Mental Ability & Reasoning',action:function(){selectSubject('Mental Ability');}},
+      {text:'🤝 Indian Society (భారతీయ సమాజం)',action:function(){selectSubject('Indian Society');}},
       {text:'✍️ Essay Writing - Group 1 Mains',action:function(){studyType='essay';refreshUI();}},
       {text:'🏆 Grand Test - Create Custom APPSC Paper!',action:function(){openGrandTestConfig();}}
     ];
