@@ -72,6 +72,7 @@
   var lastContainer = null;
   var activeIframeDomId = null;
   var activeIframeWindow = null;
+  var activeChapterId = '';
   var ownsFloatingBar = false;
   var selectedLang = readStorage(STORAGE_LANG_KEY) || 'en-IN';
   var selectedVoiceURI = readStorage(STORAGE_VOICE_KEY) || '';
@@ -450,7 +451,29 @@
       closeBtn.addEventListener('click', function () {
         stopAllSpeech();
         bar.classList.remove('show');
+        if (document.body && document.body.classList) {
+          document.body.classList.remove('cs-tts-bar-open');
+        }
+        if (document.documentElement && document.documentElement.style && document.documentElement.style.removeProperty) {
+          document.documentElement.style.removeProperty('--cs-tts-bar-height');
+        }
       });
+    }
+  }
+
+  function syncFloatingBarBodyState(bar) {
+    if (!document.body || !document.body.classList) return;
+    var isShown = bar && bar.classList && bar.classList.contains('show');
+    if (isShown) {
+      document.body.classList.add('cs-tts-bar-open');
+      if (document.documentElement && document.documentElement.style && bar.offsetHeight) {
+        document.documentElement.style.setProperty('--cs-tts-bar-height', bar.offsetHeight + 'px');
+      }
+    } else {
+      document.body.classList.remove('cs-tts-bar-open');
+      if (document.documentElement && document.documentElement.style && document.documentElement.style.removeProperty) {
+        document.documentElement.style.removeProperty('--cs-tts-bar-height');
+      }
     }
   }
 
@@ -469,6 +492,7 @@
     if (forceShow || isPlayingQueue || activeContainer) {
       bar.classList.add('show');
     }
+    syncFloatingBarBodyState(bar);
 
     if (!synth || !hasUtterance) {
       if (statusEl) statusEl.textContent = '⚠ TTS not supported';
@@ -496,6 +520,7 @@
         statusEl.textContent = '🎧 Listen Mode Ready';
       }
     }
+    syncFloatingBarBodyState(bar);
   }
 
   // ---------------------------------------------------------
@@ -521,6 +546,12 @@
     }
   }
 
+  function setActiveIframe(domId, iframeWindow, chapterId) {
+    activeIframeDomId = domId || null;
+    activeIframeWindow = iframeWindow || null;
+    activeChapterId = chapterId ? String(chapterId) : '';
+  }
+
   function handleParentMessage(e) {
     if (!e || !e.data || typeof e.data !== 'object') return;
     // Avoid double-speaking if a page ships its own non-cs-tts #floatingTtsBar handler
@@ -529,19 +560,30 @@
 
     var data = e.data;
     if (data.type === 'speakQueue') {
-      activeContainer = null;
+      var hostEl = data.domId ? document.getElementById(data.domId) : null;
+      activeContainer = (hostEl && hostEl.matches && hostEl.matches(MOUNT_SELECTOR)) ? hostEl : null;
       activeIframeDomId = data.domId || null;
       activeIframeWindow = e.source || null;
+      activeChapterId = data.chapterId ? String(data.chapterId) : '';
+      activeParagraphIndex = (typeof data.paragraphIndex === 'number' && data.paragraphIndex >= 0) ? data.paragraphIndex : -1;
+      activeParagraphText = data.paragraphText ? String(data.paragraphText) : '';
+
       var safeQueue = [];
       (Array.isArray(data.queue) ? data.queue : []).forEach(function (item) {
         if (!item) return;
         var text = (typeof item === 'string') ? item : item.text;
         if (!text) return;
+        var itemIdx = (typeof item === 'object')
+          ? ((typeof item.paragraphIndex === 'number' && item.paragraphIndex >= 0) ? item.paragraphIndex : item.blockIndex)
+          : undefined;
+        var itemParaText = (typeof item === 'object' && item.paragraphText) ? String(item.paragraphText) : String(text);
         var subParts = splitIntoMicroChunks(text, 120);
         subParts.forEach(function (sp) {
           safeQueue.push({
             text: sp,
-            blockIndex: (typeof item === 'object') ? item.blockIndex : undefined
+            blockIndex: (typeof item === 'object') ? (item.blockIndex !== undefined ? item.blockIndex : itemIdx) : undefined,
+            paragraphIndex: itemIdx,
+            paragraphText: itemParaText
           });
         });
       });
@@ -622,7 +664,9 @@
             container: activeContainer,
             block: activeBlock,
             paragraphIndex: activeParagraphIndex,
-            paragraphText: activeParagraphText
+            paragraphText: activeParagraphText,
+            chapterId: activeChapterId,
+            iframeDomId: activeIframeDomId
           }
         }));
       }
@@ -686,6 +730,7 @@
     }
     activeIframeDomId = null;
     activeIframeWindow = null;
+    activeChapterId = '';
 
     updateFloatingBarUI();
     if (!silent && wasPlaying) {
@@ -705,6 +750,7 @@
 
     var savedIframeId = activeIframeDomId;
     var savedIframeWin = activeIframeWindow;
+    var savedChapterId = activeChapterId;
     var savedContainer = activeContainer;
     var savedBlock = activeBlock;
     var savedParaIdx = activeParagraphIndex;
@@ -714,6 +760,7 @@
 
     activeIframeDomId = savedIframeId;
     activeIframeWindow = savedIframeWin;
+    activeChapterId = savedChapterId;
     activeContainer = savedContainer;
     activeBlock = savedBlock;
     activeParagraphIndex = savedParaIdx;
@@ -823,7 +870,12 @@
         item.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } catch (e) {}
     } else if (item && item.blockIndex !== undefined && (activeIframeDomId || activeIframeWindow)) {
-      sendMessageToIframe(activeIframeDomId, { action: 'highlightBlock', index: item.blockIndex });
+      sendMessageToIframe(activeIframeDomId, {
+        action: 'highlightBlock',
+        index: item.blockIndex,
+        paragraphIndex: (typeof item.paragraphIndex === 'number' && item.paragraphIndex >= 0) ? item.paragraphIndex : item.blockIndex,
+        paragraphText: item.paragraphText || text
+      });
     }
 
     // Cancel any leftover queued utterance to avoid overlap on rate/voice switch
@@ -1267,7 +1319,9 @@
       activeContainer: activeContainer,
       activeBlock: activeBlock,
       paragraphIndex: activeParagraphIndex,
-      paragraphText: activeParagraphText
+      paragraphText: activeParagraphText,
+      chapterId: activeChapterId,
+      iframeDomId: activeIframeDomId
     };
   }
 
@@ -1318,6 +1372,7 @@
     mountParagraphButton: mountParagraphButton,
     mountParagraphButtons: mountParagraphButtons,
     mountAll: mountAll,
+    setActiveIframe: setActiveIframe,
     sendMessageToIframe: sendMessageToIframe
   };
 
