@@ -230,6 +230,25 @@ body.light-mode .cs-tts-status {
   color: #b45309;
 }
 
+.cs-tts-status.cs-tts-status-warn {
+  color: #fca5a5;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  max-width: 390px;
+  line-height: 1.35;
+  font-size: 0.82rem;
+}
+
+body.light-mode .cs-tts-status.cs-tts-status-warn {
+  color: #b91c1c;
+}
+
+#floatingTtsBar.cs-tts-bar.cs-tts-warn {
+  border-color: #ef4444;
+  border-radius: 18px;
+}
+
 .cs-tts-controls {
   display: flex;
   align-items: center;
@@ -335,7 +354,8 @@ body.light-mode .cs-tts-select {
     gap: 8px;
   }
 
-  .cs-tts-status {
+  .cs-tts-status,
+  .cs-tts-status.cs-tts-status-warn {
     max-width: 100%;
     flex: 1 1 100%;
   }
