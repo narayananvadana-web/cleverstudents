@@ -1835,6 +1835,17 @@
   function readSdmTopicIndex(container) {
     if (!container) return 0;
     var pages = getSdmPages(container);
+    // Prefer currently active .sdm-page DOM index first (.is-active, then .sdm-page-active), then fall back to data-sdm-topic
+    for (var i = 0; i < pages.length; i++) {
+      if (pages[i].classList && pages[i].classList.contains('is-active')) {
+        return i;
+      }
+    }
+    for (var j = 0; j < pages.length; j++) {
+      if (pages[j].classList && pages[j].classList.contains('sdm-page-active')) {
+        return j;
+      }
+    }
     var book = getSdmBookEl(container);
     var owner = getSdmMountOwner(container);
     var attrSources = [];
@@ -1846,11 +1857,6 @@
       var parsed = parseSdmIndexAttr(attrSources[s], ['data-sdm-topic', 'data-topic-idx', 'data-sdm-page-index'], -1);
       if (parsed >= 0) {
         return pages.length ? Math.max(0, Math.min(pages.length - 1, parsed)) : parsed;
-      }
-    }
-    for (var i = 0; i < pages.length; i++) {
-      if (pages[i].classList && (pages[i].classList.contains('is-active') || pages[i].classList.contains('sdm-page-active'))) {
-        return i;
       }
     }
     return 0;
@@ -2041,13 +2047,13 @@
       totTopicEls[tot].textContent = String(pages.length);
     }
 
-    // Sync [data-sdm-nav="prev"] / [data-sdm-nav="next"] disabled states
+    // Sync [data-sdm-nav="prev"] / [data-sdm-nav="next"] / [data-sdm-nav="-1"] / [data-sdm-nav="1"] disabled states
     var navBtns = collectSdmScopedNodes(scope, '[data-sdm-nav]');
     for (var n = 0; n < navBtns.length; n++) {
       var navDir = String(navBtns[n].getAttribute('data-sdm-nav') || '').toLowerCase().trim();
       if (navDir === 'prev' || navDir === 'previous' || navDir === '-1' || navDir === 'first') {
         navBtns[n].disabled = (clamped === 0);
-      } else if (navDir === 'next' || navDir === '+1' || navDir === 'last') {
+      } else if (navDir === 'next' || navDir === '+1' || navDir === '1' || navDir === 'last') {
         navBtns[n].disabled = (clamped === pages.length - 1);
       }
     }
@@ -2616,16 +2622,51 @@
     return closestSafe(el, MOUNT_SELECTOR) || closestSafe(el, '.sdm-book') || (document.querySelector ? document.querySelector('.sdm-book') : null);
   }
 
+  function resolveSdmNavTarget(navBtn, curIdx, totalPages) {
+    var raw = String((navBtn && navBtn.getAttribute && navBtn.getAttribute('data-sdm-nav')) || '').toLowerCase().trim();
+    var delta = 0;
+    var nextIdx = curIdx;
+    if (raw === 'prev' || raw === 'previous' || raw === '-1') {
+      delta = -1;
+      nextIdx = curIdx + delta;
+    } else if (raw === 'next' || raw === '+1' || raw === '1') {
+      delta = 1;
+      nextIdx = curIdx + delta;
+    } else if (raw === 'first') {
+      nextIdx = 0;
+      delta = nextIdx - curIdx;
+    } else if (raw === 'last') {
+      nextIdx = totalPages - 1;
+      delta = nextIdx - curIdx;
+    } else if (/^[+-]\d+$/.test(raw)) {
+      delta = parseInt(raw, 10);
+      nextIdx = curIdx + delta;
+    } else if (/^\d+$/.test(raw)) {
+      nextIdx = parseInt(raw, 10);
+      delta = nextIdx - curIdx;
+    } else {
+      var label = String((navBtn && navBtn.textContent) || '').trim();
+      if (/prev|back|←|‹|«/i.test(label)) {
+        delta = -1;
+        nextIdx = curIdx + delta;
+      } else if (/next|forward|→|›|»/i.test(label)) {
+        delta = 1;
+        nextIdx = curIdx + delta;
+      }
+    }
+    var clamped = Math.max(0, Math.min(totalPages - 1, nextIdx));
+    return { dir: raw, curIdx: curIdx, delta: delta, nextIdx: clamped };
+  }
+
   function handleSdmTopicSwitch(container, nextIdx, source) {
     if (!container) return;
-    var pages = getSdmPages(container);
+    var book = getSdmBookEl(container) || container;
+    var pages = getSdmPages(book);
     if (!pages.length) return;
-    var targetPos = findSdmPagePos(pages, nextIdx);
-    var resolvedTopicIdx = getSdmTopicIndexForPage(pages, targetPos);
+    var clamped = Math.max(0, Math.min(pages.length - 1, parseInt(nextIdx, 10) || 0));
     stopAllSpeech(true);
-    setSdmPage(container, resolvedTopicIdx, { source: source || 'topic-btn' });
-    mountContainer(container);
-    var activePage = pages[targetPos];
+    setSdmPage(book, clamped, { source: source || 'topic-btn' });
+    var activePage = pages[clamped];
     if (activePage && typeof activePage.scrollIntoView === 'function') {
       try { activePage.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
     }
@@ -2633,9 +2674,10 @@
       if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
         window.dispatchEvent(new window.CustomEvent('cs-sdm-topic-select', {
           detail: {
-            container: getSdmMountOwner(container) || container,
-            topicIdx: resolvedTopicIdx,
-            pageIndex: targetPos,
+            container: getSdmMountOwner(book) || book,
+            sdmBook: book,
+            topicIdx: clamped,
+            pageIndex: clamped,
             totalPages: pages.length,
             chapterId: (container.getAttribute && container.getAttribute('data-chapter-id')) || activeChapterId || '',
             lang: selectedLang,
@@ -2684,21 +2726,15 @@
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
       var navHost = resolveSdmHostFromTarget(navBtn);
       if (!navHost) return;
-      var pages = getSdmPages(navHost);
+      var navBook = getSdmBookEl(navHost) || navHost;
+      var pages = getSdmPages(navBook);
       if (!pages.length) return;
-      var dir = String(navBtn.getAttribute('data-sdm-nav') || '').toLowerCase().trim();
-      var curTopic = readSdmTopicIndex(navHost);
-      var curPos = findSdmPagePos(pages, curTopic);
-      var nextPos = curPos;
-      if (dir === 'prev' || dir === 'previous' || dir === '-1') nextPos = Math.max(0, curPos - 1);
-      else if (dir === 'next' || dir === '+1') nextPos = Math.min(pages.length - 1, curPos + 1);
-      else if (dir === 'first') nextPos = 0;
-      else if (dir === 'last') nextPos = pages.length - 1;
-      else {
-        var numeric = parseInt(dir, 10);
-        if (!isNaN(numeric)) nextPos = findSdmPagePos(pages, numeric);
+      var curIdx = readSdmTopicIndex(navBook);
+      var navPlan = resolveSdmNavTarget(navBtn, curIdx, pages.length);
+      if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+        console.debug('[SDM Nav]', { dir: navPlan.dir, curIdx: navPlan.curIdx, delta: navPlan.delta, nextIdx: navPlan.nextIdx, pagesLen: pages.length, source: 'cs-tts' });
       }
-      handleSdmTopicSwitch(navHost, getSdmTopicIndexForPage(pages, nextPos), 'nav');
+      handleSdmTopicSwitch(navBook, navPlan.nextIdx, 'nav');
     }
   }
 
