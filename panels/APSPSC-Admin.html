@@ -885,6 +885,7 @@
     };
 
     window.liveControl = async function(action) {
+      if (action === 'stop' || action === 'pause') clearAdminAutoAdvance();
       isHandlingBroadcastMirror = true;
       try {
         if (window.CSTTS) {
@@ -902,7 +903,15 @@
       await broadcastLiveTts(action, liveActiveChapter);
     };
 
-    // Sync page/topic changes from .sdm-book pager directly to connected students
+    var adminAutoAdvanceTimer = null;
+    function clearAdminAutoAdvance() {
+      if (adminAutoAdvanceTimer !== null) {
+        clearTimeout(adminAutoAdvanceTimer);
+        adminAutoAdvanceTimer = null;
+      }
+    }
+
+    // Sync page/topic changes from .sdm-book pager or [data-sdm-topic-btn]/[data-sdm-nav] clicks to students
     window.addEventListener('cs-sdm-page', function(ev) {
       if (isHandlingBroadcastMirror || !liveSyncEnabled) return;
       var detail = ev && ev.detail ? ev.detail : null;
@@ -917,23 +926,73 @@
       }));
     });
 
-    // Advance & broadcast next topic/page automatically when a chapter/page completes
-    window.addEventListener('cs-tts-chapter-complete', function(ev) {
+    window.addEventListener('cs-sdm-topic-select', function(ev) {
+      clearAdminAutoAdvance();
       if (isHandlingBroadcastMirror || !liveSyncEnabled) return;
+      var detail = ev && ev.detail ? ev.detail : null;
+      if (!detail || !detail.container) return;
+      var meta = getChapterMetaFromContainer(detail.container) || liveActiveChapter;
+      if (!meta) return;
+      var nextTopicIdx = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : 0;
+      broadcastLiveTts('play', Object.assign({}, meta, {
+        topicIdx: nextTopicIdx,
+        lang: mapUiLangToTtsLocale(detail.lang || meta.lang),
+        rate: detail.rate || meta.rate || 1.0,
+        paragraphIndex: 0,
+        paragraphText: ''
+      }));
+    });
+
+    // Advance, play from paragraphIndex 0 (~800ms pause), and broadcast next topic/page when a chapter/page completes
+    window.addEventListener('cs-tts-chapter-complete', function(ev) {
+      clearAdminAutoAdvance();
+      if (isHandlingBroadcastMirror) return;
       var detail = ev && ev.detail ? ev.detail : null;
       if (!detail) return;
       var el = detail.container || null;
-      if (el && el.querySelectorAll) {
-        var pages = el.querySelectorAll('.sdm-page');
-        var curTopic = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : readContainerTopicIdx(el);
-        if (pages.length && curTopic + 1 < pages.length) {
-          window.sdmGoPage(el, curTopic + 1);
-          return;
-        }
+      var pages = (el && el.querySelectorAll) ? el.querySelectorAll('.sdm-page') : [];
+      var curTopic = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : readContainerTopicIdx(el);
+      var nextIdx = curTopic + 1;
+
+      if (el && pages.length && nextIdx < pages.length) {
+        var langVal = mapUiLangToTtsLocale(detail.lang || (liveActiveChapter && liveActiveChapter.lang) || 'en-IN');
+        var rateVal = (typeof detail.rate === 'number' && !isNaN(detail.rate)) ? detail.rate : ((liveActiveChapter && liveActiveChapter.rate) || 1.0);
+        adminAutoAdvanceTimer = setTimeout(function() {
+          adminAutoAdvanceTimer = null;
+          isHandlingBroadcastMirror = true;
+          try {
+            if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
+              window.CSTTS.setSdmPage(el, nextIdx, { silentEvent: true, source: 'auto' });
+            }
+            if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+              window.CSTTS.mountContainer(el);
+            }
+            if (pages[nextIdx] && typeof pages[nextIdx].scrollIntoView === 'function') {
+              try { pages[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+            }
+            if (window.CSTTS && typeof window.CSTTS.playContainer === 'function') {
+              window.CSTTS.playContainer(el, { lang: langVal, rate: rateVal, paragraphIndex: 0 });
+            }
+          } finally {
+            isHandlingBroadcastMirror = false;
+          }
+          var meta = getChapterMetaFromContainer(el) || liveActiveChapter;
+          if (meta && liveSyncEnabled) {
+            broadcastLiveTts('play', Object.assign({}, meta, {
+              topicIdx: nextIdx,
+              paragraphIndex: 0,
+              paragraphText: '',
+              lang: langVal,
+              rate: rateVal
+            }));
+          }
+        }, 800);
+        return;
       }
-      if (liveActiveChapter) {
+
+      if (liveActiveChapter && liveSyncEnabled) {
         broadcastLiveTts('stop', Object.assign({}, liveActiveChapter, {
-          topicIdx: (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : (liveActiveChapter.topicIdx || 0),
+          topicIdx: curTopic,
           paragraphIndex: 0,
           paragraphText: ''
         }));

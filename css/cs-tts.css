@@ -560,8 +560,16 @@ body.light-mode .sdm-pager-btn:hover:not(:disabled) {
   display: none;
 }
 
-.sdm-page.sdm-page-active {
+.sdm-page.sdm-page-active,
+.sdm-page.is-active {
   display: block;
+}
+
+[data-sdm-topic-btn].is-active {
+  background: #f59e0b !important;
+  color: #0f172a !important;
+  border-color: #f59e0b !important;
+  font-weight: 800;
 }
 
 .sdm-qa-item {
@@ -624,7 +632,8 @@ body.light-mode .sdm-a {
   border-left-color: #16a34a;
 }
 
-.sdm-a.sdm-a-hidden {
+.sdm-a.sdm-a-hidden,
+.sdm-a[hidden] {
   display: none !important;
 }
 
