@@ -2147,6 +2147,7 @@
           }
         }
       } else if (payload.action === 'stop') {
+        clearStudentAutoAdvance();
         pendingLivePayload = null;
         lastSyncedTopicIdx = -1;
         showLiveUnlockBanner(false);
@@ -2159,16 +2160,66 @@
       }
     }
 
-    window.addEventListener('cs-tts-chapter-complete', function(ev) {
+    var studentAutoAdvanceTimer = null;
+    function clearStudentAutoAdvance() {
+      if (studentAutoAdvanceTimer !== null) {
+        clearTimeout(studentAutoAdvanceTimer);
+        studentAutoAdvanceTimer = null;
+      }
+    }
+
+    window.addEventListener('cs-sdm-topic-select', function(ev) {
+      clearStudentAutoAdvance();
       var detail = ev && ev.detail ? ev.detail : null;
-      if (detail && detail.container && typeof window.renderSdmTopic === 'function') {
-        var pages = detail.container.querySelectorAll ? detail.container.querySelectorAll('.sdm-page') : [];
-        if (pages.length && typeof detail.topicIdx === 'number' && detail.topicIdx + 1 < pages.length) {
-          // Wait for Admin broadcast in Live Classroom; in solo mode update banner cleanly
-          if (!activeLivePayload || activeLivePayload.action !== 'play') {
-            updateStudentLiveBanner('✅ Completed Page ' + (detail.topicIdx + 1) + ' of ' + pages.length, true);
-          }
+      if (detail && typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) {
+        lastSyncedTopicIdx = detail.topicIdx;
+      }
+      scheduleLanguageReapply(120);
+    });
+
+    window.addEventListener('cs-tts-chapter-complete', function(ev) {
+      clearStudentAutoAdvance();
+      var detail = ev && ev.detail ? ev.detail : null;
+      if (!detail || !detail.container) return;
+      var el = detail.container;
+      var pages = el.querySelectorAll ? el.querySelectorAll('.sdm-page') : [];
+      var curTopic = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : 0;
+      var nextIdx = curTopic + 1;
+
+      if (pages.length && nextIdx < pages.length) {
+        // In live broadcast mode wait for Admin's tts-sync to avoid double switching
+        if (activeLivePayload && (activeLivePayload.action === 'play' || activeLivePayload.action === 'resume')) {
+          return;
         }
+        var langVal = resolveTtsLocaleFromPayload(detail.lang);
+        var rateVal = (typeof detail.rate === 'number' && !isNaN(detail.rate)) ? detail.rate : 1.0;
+        updateStudentLiveBanner('⏭ Advancing to Topic ' + (nextIdx + 1) + ' of ' + pages.length + '...', true);
+        studentAutoAdvanceTimer = setTimeout(function() {
+          studentAutoAdvanceTimer = null;
+          if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
+            window.CSTTS.setSdmPage(el, nextIdx, { silentEvent: true, source: 'auto' });
+          } else if (typeof window.renderSdmTopic === 'function') {
+            window.renderSdmTopic(el, nextIdx);
+          }
+          if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+            window.CSTTS.mountContainer(el);
+          }
+          if (pages[nextIdx] && typeof pages[nextIdx].scrollIntoView === 'function') {
+            try { pages[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+          }
+          scheduleLanguageReapply(120);
+          if (window.CSTTS && typeof window.CSTTS.playContainer === 'function') {
+            window.CSTTS.playContainer(el, { lang: langVal, rate: rateVal, paragraphIndex: 0 });
+          }
+        }, 800);
+        return;
+      }
+
+      if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') {
+        window.CSTTS.stopAllSpeech();
+      }
+      if (pages.length) {
+        updateStudentLiveBanner('✅ Completed all ' + pages.length + ' topics', true);
       }
     });
 
