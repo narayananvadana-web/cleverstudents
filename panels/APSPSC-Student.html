@@ -1173,6 +1173,53 @@
       return document.querySelector('#content-area .sdm-book') || document.querySelector('#content-area [data-theory="true"].show') || document.querySelector('#content-area [data-theory="true"]');
     }
 
+    function sdmNormTarget(node) {
+      var cur = node || null;
+      while (cur && cur.nodeType !== 1) cur = cur.parentElement || cur.parentNode || null;
+      return cur;
+    }
+
+    function sdmClosest(node, sel) {
+      var el = sdmNormTarget(node);
+      if (!el || !sel) return null;
+      if (typeof el.closest === 'function') {
+        try { return el.closest(sel); } catch (e) {}
+      }
+      while (el && el.nodeType === 1) {
+        if (typeof el.matches === 'function') {
+          try { if (el.matches(sel)) return el; } catch (e) {}
+        }
+        el = el.parentElement || el.parentNode || null;
+      }
+      return null;
+    }
+
+    function sdmParseIdx(el, attrs, fallback) {
+      if (el && typeof el.getAttribute === 'function') {
+        for (var i = 0; i < attrs.length; i++) {
+          var raw = el.getAttribute(attrs[i]);
+          if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
+            var n = parseInt(String(raw).trim(), 10);
+            if (!isNaN(n) && n >= 0) return n;
+          }
+        }
+      }
+      return fallback;
+    }
+
+    function readStudentSdmTopicIdx(el) {
+      if (!el) return 0;
+      var explicit = sdmParseIdx(el, ['data-sdm-topic', 'data-topic-idx', 'data-sdm-page-index'], -1);
+      if (explicit >= 0) return explicit;
+      var pages = el.querySelectorAll ? el.querySelectorAll('.sdm-page') : [];
+      for (var i = 0; i < pages.length; i++) {
+        if (pages[i].classList && (pages[i].classList.contains('is-active') || pages[i].classList.contains('sdm-page-active'))) {
+          return sdmParseIdx(pages[i], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], i);
+        }
+      }
+      return 0;
+    }
+
     window.renderSdmTopic = function(containerOrId, topicIdx) {
       var el = resolveSdmContainerEl(containerOrId);
       if (!el) return -1;
@@ -1181,22 +1228,48 @@
         el.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
         el.classList.remove('tts-reading-now');
       }
+      var pages = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll('.sdm-page')) : [];
       if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
         var switched = window.CSTTS.setSdmPage(el, targetIdx);
         if (switched >= 0) targetIdx = switched;
-      } else if (el.querySelectorAll) {
-        var pages = el.querySelectorAll('.sdm-page');
-        if (pages.length) {
-          targetIdx = Math.max(0, Math.min(pages.length - 1, targetIdx));
-          for (var i = 0; i < pages.length; i++) {
-            var active = (i === targetIdx);
-            pages[i].classList.toggle('sdm-page-active', active);
-            pages[i].setAttribute('aria-hidden', active ? 'false' : 'true');
+      } else if (pages.length) {
+        var targetPos = -1;
+        for (var p = 0; p < pages.length; p++) {
+          if (sdmParseIdx(pages[p], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], -1) === targetIdx) {
+            targetPos = p;
+            break;
           }
         }
+        if (targetPos < 0) targetPos = Math.max(0, Math.min(pages.length - 1, targetIdx));
+        targetIdx = sdmParseIdx(pages[targetPos], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], targetPos);
+        for (var i = 0; i < pages.length; i++) {
+          var active = (i === targetPos);
+          pages[i].classList.toggle('sdm-page-active', active);
+          pages[i].classList.toggle('is-active', active);
+          pages[i].setAttribute('aria-hidden', active ? 'false' : 'true');
+          if (active) {
+            pages[i].removeAttribute('hidden');
+            if (pages[i].style && pages[i].style.display === 'none') pages[i].style.display = '';
+          }
+        }
+        var topicBtns = el.querySelectorAll('[data-sdm-topic-btn]');
+        for (var b = 0; b < topicBtns.length; b++) {
+          var bIdx = sdmParseIdx(topicBtns[b], ['data-topic-idx', 'data-sdm-topic-btn', 'data-page-idx'], b);
+          var isOn = (bIdx === targetIdx);
+          topicBtns[b].classList.toggle('is-active', isOn);
+          topicBtns[b].setAttribute('aria-pressed', isOn ? 'true' : 'false');
+          topicBtns[b].setAttribute('aria-selected', isOn ? 'true' : 'false');
+        }
       }
+      el.setAttribute('data-sdm-topic', String(targetIdx));
       el.setAttribute('data-topic-idx', String(targetIdx));
       el.setAttribute('data-sdm-page-index', String(targetIdx));
+      var bookEl = (el.matches && el.matches('.sdm-book')) ? el : (el.querySelector ? el.querySelector('.sdm-book') : null);
+      if (bookEl && bookEl !== el) {
+        bookEl.setAttribute('data-sdm-topic', String(targetIdx));
+        bookEl.setAttribute('data-topic-idx', String(targetIdx));
+        bookEl.setAttribute('data-sdm-page-index', String(targetIdx));
+      }
       if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
         window.CSTTS.mountContainer(el);
       }
@@ -1207,6 +1280,98 @@
     window.sdmGoPage = function(containerOrId, topicIdx) {
       return window.renderSdmTopic(containerOrId, topicIdx);
     };
+
+    if (!window.__csStudentSdmCaptureBound) {
+      window.__csStudentSdmCaptureBound = true;
+      document.addEventListener('click', function(e) {
+        if (!e || e.__csSdmHandled) return;
+        var target = sdmNormTarget(e.target);
+        if (!target) return;
+
+        var revealBtn = sdmClosest(target, '[data-sdm-reveal]');
+        if (revealBtn) {
+          e.__csSdmHandled = true;
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          var qaItem = sdmClosest(revealBtn, '.sdm-qa-item') || revealBtn.parentNode;
+          var sel = revealBtn.getAttribute ? revealBtn.getAttribute('data-sdm-reveal') : '';
+          var ans = (sel && (sel.charAt(0) === '#' || sel.charAt(0) === '.')) ? document.querySelector(sel) : (qaItem && qaItem.querySelector ? qaItem.querySelector('.sdm-a') : null);
+          if (ans) {
+            var isHid = ans.hasAttribute('hidden') || ans.hidden === true || (ans.classList && ans.classList.contains('sdm-a-hidden'));
+            if (isHid) {
+              ans.removeAttribute('hidden');
+              ans.hidden = false;
+              if (ans.classList) ans.classList.remove('sdm-a-hidden');
+              if (qaItem && qaItem.classList) qaItem.classList.add('sdm-revealed');
+              revealBtn.setAttribute('aria-expanded', 'true');
+            } else {
+              ans.setAttribute('hidden', '');
+              ans.hidden = true;
+              if (ans.classList) ans.classList.add('sdm-a-hidden');
+              if (qaItem && qaItem.classList) qaItem.classList.remove('sdm-revealed');
+              revealBtn.setAttribute('aria-expanded', 'false');
+            }
+          }
+          return;
+        }
+
+        var topicBtn = sdmClosest(target, '[data-sdm-topic-btn]');
+        if (topicBtn) {
+          e.__csSdmHandled = true;
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          var host = sdmClosest(topicBtn, '[data-theory="true"], .theory-content, .theory-section') || sdmClosest(topicBtn, '.sdm-book') || resolveSdmContainerEl();
+          if (!host) return;
+          var idx = sdmParseIdx(topicBtn, ['data-topic-idx', 'data-sdm-topic-btn', 'data-page-idx'], -1);
+          if (idx < 0 && host.querySelectorAll) {
+            idx = Array.prototype.slice.call(host.querySelectorAll('[data-sdm-topic-btn]')).indexOf(topicBtn);
+          }
+          if (idx < 0) idx = 0;
+          if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') window.CSTTS.stopAllSpeech(true);
+          var switchedIdx = window.renderSdmTopic(host, idx);
+          if (typeof window.CustomEvent === 'function') {
+            window.dispatchEvent(new window.CustomEvent('cs-sdm-topic-select', {
+              detail: { container: host, topicIdx: switchedIdx >= 0 ? switchedIdx : idx, source: 'student-capture' }
+            }));
+          }
+          return;
+        }
+
+        var navBtn = sdmClosest(target, '[data-sdm-nav]');
+        if (navBtn) {
+          e.__csSdmHandled = true;
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          var navHost = sdmClosest(navBtn, '[data-theory="true"], .theory-content, .theory-section') || sdmClosest(navBtn, '.sdm-book') || resolveSdmContainerEl();
+          if (!navHost) return;
+          var pages = navHost.querySelectorAll ? Array.prototype.slice.call(navHost.querySelectorAll('.sdm-page')) : [];
+          if (!pages.length) return;
+          var dir = String(navBtn.getAttribute('data-sdm-nav') || '').toLowerCase().trim();
+          var curTopic = readStudentSdmTopicIdx(navHost);
+          var curPos = 0;
+          for (var i = 0; i < pages.length; i++) {
+            if (sdmParseIdx(pages[i], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], i) === curTopic) { curPos = i; break; }
+          }
+          var nextPos = curPos;
+          if (dir === 'prev' || dir === 'previous' || dir === '-1') nextPos = Math.max(0, curPos - 1);
+          else if (dir === 'next' || dir === '+1') nextPos = Math.min(pages.length - 1, curPos + 1);
+          else if (dir === 'first') nextPos = 0;
+          else if (dir === 'last') nextPos = pages.length - 1;
+          else {
+            var numDir = parseInt(dir, 10);
+            if (!isNaN(numDir)) nextPos = Math.max(0, Math.min(pages.length - 1, numDir));
+          }
+          var nextTopic = sdmParseIdx(pages[nextPos], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], nextPos);
+          if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') window.CSTTS.stopAllSpeech(true);
+          var switchedNavIdx = window.renderSdmTopic(navHost, nextTopic);
+          if (typeof window.CustomEvent === 'function') {
+            window.dispatchEvent(new window.CustomEvent('cs-sdm-topic-select', {
+              detail: { container: navHost, topicIdx: switchedNavIdx >= 0 ? switchedNavIdx : nextTopic, source: 'student-capture-nav' }
+            }));
+          }
+        }
+      }, true);
+    }
 
     function toggleTheoryTranslateView(id, forcedMode) {
       var cur = THEORY_VIEW_MODE[id] || 'interactive';
@@ -2062,13 +2227,16 @@
       var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(raw)) || !!(containerEl && containerEl.querySelector && containerEl.querySelector('.sdm-page, .sdm-qa-item'));
       var ifr = (containerEl && containerEl.querySelector) ? containerEl.querySelector('iframe.syl-iframe') : null;
       if (containerEl && !ifr && (isSdmContent || !/<!doctype|<html/i.test(raw))) {
-        if (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0 && typeof window.renderSdmTopic === 'function') {
-          window.renderSdmTopic(containerEl, payload.topicIdx);
+        var syncTopicIdx = (typeof payload.topicIdx === 'number' && !isNaN(payload.topicIdx) && payload.topicIdx >= 0) ? Math.floor(payload.topicIdx) : undefined;
+        if (syncTopicIdx !== undefined && typeof window.renderSdmTopic === 'function') {
+          syncTopicIdx = window.renderSdmTopic(containerEl, syncTopicIdx);
+          if (syncTopicIdx >= 0) lastSyncedTopicIdx = syncTopicIdx;
         }
         var resolved = resolveSyncedParagraph(containerEl, payload);
         window.CSTTS.playContainer(containerEl, {
           lang: lang,
           rate: rate,
+          topicIdx: (syncTopicIdx !== undefined && syncTopicIdx >= 0) ? syncTopicIdx : undefined,
           startEl: resolved.el || undefined,
           paragraphIndex: resolved.index >= 0 ? resolved.index : (payload.paragraphIndex || 0),
           paragraphText: payload.paragraphText
@@ -2182,18 +2350,27 @@
       var detail = ev && ev.detail ? ev.detail : null;
       if (!detail || !detail.container) return;
       var el = detail.container;
-      var pages = el.querySelectorAll ? el.querySelectorAll('.sdm-page') : [];
-      var curTopic = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : 0;
-      var nextIdx = curTopic + 1;
+      var pages = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll('.sdm-page')) : [];
+      var curTopic = (typeof detail.topicIdx === 'number' && detail.topicIdx >= 0) ? detail.topicIdx : readStudentSdmTopicIdx(el);
+      var curPos = -1;
+      for (var p = 0; p < pages.length; p++) {
+        if (sdmParseIdx(pages[p], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], p) === curTopic) {
+          curPos = p;
+          break;
+        }
+      }
+      if (curPos < 0) curPos = curTopic;
+      var nextPos = curPos + 1;
 
-      if (pages.length && nextIdx < pages.length) {
+      if (pages.length && nextPos < pages.length) {
         // In live broadcast mode wait for Admin's tts-sync to avoid double switching
         if (activeLivePayload && (activeLivePayload.action === 'play' || activeLivePayload.action === 'resume')) {
           return;
         }
+        var nextIdx = sdmParseIdx(pages[nextPos], ['data-topic-idx', 'data-sdm-page-index', 'data-page-idx'], nextPos);
         var langVal = resolveTtsLocaleFromPayload(detail.lang);
         var rateVal = (typeof detail.rate === 'number' && !isNaN(detail.rate)) ? detail.rate : 1.0;
-        updateStudentLiveBanner('⏭ Advancing to Topic ' + (nextIdx + 1) + ' of ' + pages.length + '...', true);
+        updateStudentLiveBanner('⏭ Advancing to Topic ' + (nextPos + 1) + ' of ' + pages.length + '...', true);
         studentAutoAdvanceTimer = setTimeout(function() {
           studentAutoAdvanceTimer = null;
           if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
@@ -2204,12 +2381,12 @@
           if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
             window.CSTTS.mountContainer(el);
           }
-          if (pages[nextIdx] && typeof pages[nextIdx].scrollIntoView === 'function') {
-            try { pages[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+          if (pages[nextPos] && typeof pages[nextPos].scrollIntoView === 'function') {
+            try { pages[nextPos].scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
           }
           scheduleLanguageReapply(120);
           if (window.CSTTS && typeof window.CSTTS.playContainer === 'function') {
-            window.CSTTS.playContainer(el, { lang: langVal, rate: rateVal, paragraphIndex: 0 });
+            window.CSTTS.playContainer(el, { lang: langVal, rate: rateVal, topicIdx: nextIdx, paragraphIndex: 0 });
           }
         }, 800);
         return;

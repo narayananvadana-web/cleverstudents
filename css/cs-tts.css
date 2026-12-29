@@ -562,7 +562,7 @@ body.light-mode .sdm-pager-btn:hover:not(:disabled) {
 
 .sdm-page.sdm-page-active,
 .sdm-page.is-active {
-  display: block;
+  display: block !important;
 }
 
 [data-sdm-topic-btn].is-active {
