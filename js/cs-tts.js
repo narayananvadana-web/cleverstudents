@@ -1703,12 +1703,15 @@
     ));
   }
 
+  var SDM_PILL_SELECTOR = '[data-sdm-topic-btn], .sdm-topic-pill';
+
   function isInsideSdmChrome(el) {
     return !!(el && el.closest && (
       el.closest('.sdm-pager') ||
       el.closest('.sdm-countdown') ||
       el.closest('.sdm-reveal-btn') ||
       el.closest('[data-sdm-topic-btn]') ||
+      el.closest('.sdm-topic-pill') ||
       el.closest('[data-sdm-nav]') ||
       el.closest('[data-sdm-reveal]')
     ));
@@ -1953,20 +1956,195 @@
     mountParagraphButtons(mountTarget, sectionEl);
   }
 
+  function getTopLevelSdmBooks(container) {
+    if (!container || !container.querySelectorAll) return [];
+    if (container.matches && container.matches('.sdm-book')) return [container];
+    var allBooks = Array.prototype.slice.call(container.querySelectorAll('.sdm-book'));
+    return allBooks.filter(function (b) {
+      var p = b.parentNode;
+      while (p && p !== container) {
+        if (p.matches && p.matches('.sdm-book')) return false;
+        p = p.parentNode;
+      }
+      return true;
+    });
+  }
+
+  function insertAfterNode(parent, newNode, refNode) {
+    if (!parent || !newNode) return;
+    if (refNode && refNode.parentNode === parent && refNode.nextSibling && typeof parent.insertBefore === 'function') {
+      parent.insertBefore(newNode, refNode.nextSibling);
+    } else if (typeof parent.appendChild === 'function') {
+      parent.appendChild(newNode);
+    }
+  }
+
+  function mergeDuplicateSdmBooks(container) {
+    if (!container || container.nodeType !== 1 || !container.querySelectorAll) return null;
+    if (container.matches && container.matches('.sdm-book')) return container;
+    var books = getTopLevelSdmBooks(container);
+    if (!books.length) return null;
+    if (books.length === 1) return books[0];
+
+    var primary = books[0];
+    var primaryPills = Array.prototype.slice.call(primary.querySelectorAll(SDM_PILL_SELECTOR));
+    var pillHost = (primaryPills.length && primaryPills[0].parentNode)
+      ? primaryPills[0].parentNode
+      : (primary.querySelector('.sdm-pills, .sdm-topic-pills, .sdm-topic-bar, .sdm-toc') || null);
+    var pillInsertAfter = primaryPills.length ? primaryPills[primaryPills.length - 1] : null;
+
+    var primaryPages = Array.prototype.slice.call(primary.querySelectorAll('.sdm-page'));
+    var pageHost = (primaryPages.length && primaryPages[primaryPages.length - 1].parentNode)
+      ? primaryPages[primaryPages.length - 1].parentNode
+      : primary;
+    var pageInsertAfter = primaryPages.length ? primaryPages[primaryPages.length - 1] : null;
+
+    // Remember active page index from primary before merging
+    var activeIdx = 0;
+    for (var ai = 0; ai < primaryPages.length; ai++) {
+      if (primaryPages[ai].classList && (primaryPages[ai].classList.contains('is-active') || primaryPages[ai].classList.contains('sdm-page-active'))) {
+        activeIdx = ai;
+        break;
+      }
+    }
+
+    for (var bi = 1; bi < books.length; bi++) {
+      var sec = books[bi];
+      var secPills = Array.prototype.slice.call(sec.querySelectorAll(SDM_PILL_SELECTOR));
+      if (secPills.length) {
+        if (!pillHost && document.createElement) {
+          pillHost = document.createElement('div');
+          pillHost.className = 'sdm-pills';
+          if (typeof primary.insertBefore === 'function' && primary.firstChild) {
+            primary.insertBefore(pillHost, primary.firstChild);
+          } else if (typeof primary.appendChild === 'function') {
+            primary.appendChild(pillHost);
+          }
+        }
+        for (var pi = 0; pi < secPills.length; pi++) {
+          var pill = secPills[pi];
+          insertAfterNode(pillHost, pill, pillInsertAfter);
+          pillInsertAfter = pill;
+        }
+      }
+
+      var secPages = Array.prototype.slice.call(sec.querySelectorAll('.sdm-page'));
+      for (var pgi = 0; pgi < secPages.length; pgi++) {
+        var pg = secPages[pgi];
+        insertAfterNode(pageHost, pg, pageInsertAfter);
+        pageInsertAfter = pg;
+      }
+
+      // Remove secondary .sdm-book wrapper so duplicate pills/pagers never render in two places
+      if (typeof sec.remove === 'function') sec.remove();
+      else if (sec.parentNode && typeof sec.parentNode.removeChild === 'function') sec.parentNode.removeChild(sec);
+    }
+
+    // Dedupe any extra .sdm-pager bars inside primary
+    var pagers = Array.prototype.slice.call(primary.querySelectorAll('.sdm-pager'));
+    for (var pr = 1; pr < pagers.length; pr++) {
+      if (typeof pagers[pr].remove === 'function') pagers[pr].remove();
+      else if (pagers[pr].parentNode && typeof pagers[pr].parentNode.removeChild === 'function') pagers[pr].parentNode.removeChild(pagers[pr]);
+    }
+
+    // Re-index ALL pills & pages 0..N-1
+    var allPills = Array.prototype.slice.call(primary.querySelectorAll(SDM_PILL_SELECTOR));
+    var allPages = Array.prototype.slice.call(primary.querySelectorAll('.sdm-page'));
+    if (allPages.length) {
+      activeIdx = Math.max(0, Math.min(allPages.length - 1, activeIdx));
+    }
+
+    allPills.forEach(function (btn, i) {
+      var isOn = (i === activeIdx);
+      if (typeof btn.setAttribute === 'function') {
+        btn.setAttribute('data-topic-idx', String(i));
+        if (btn.hasAttribute && btn.hasAttribute('data-sdm-topic-btn')) {
+          btn.setAttribute('data-sdm-topic-btn', String(i));
+        }
+        btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        btn.setAttribute('aria-selected', isOn ? 'true' : 'false');
+      }
+      if (btn.classList) {
+        if (typeof btn.classList.toggle === 'function') btn.classList.toggle('is-active', isOn);
+        else if (isOn) btn.classList.add('is-active');
+        else btn.classList.remove('is-active');
+      }
+    });
+
+    allPages.forEach(function (page, i) {
+      var isOn = (i === activeIdx);
+      if (typeof page.setAttribute === 'function') {
+        page.setAttribute('data-topic-idx', String(i));
+        page.setAttribute('data-sdm-page-index', String(i));
+        page.setAttribute('aria-hidden', isOn ? 'false' : 'true');
+      }
+      if (page.classList) {
+        if (typeof page.classList.toggle === 'function') {
+          page.classList.toggle('is-active', isOn);
+          page.classList.toggle('sdm-page-active', isOn);
+        } else if (isOn) {
+          page.classList.add('is-active');
+          page.classList.add('sdm-page-active');
+        } else {
+          page.classList.remove('is-active');
+          page.classList.remove('sdm-page-active');
+        }
+      }
+      if (isOn) {
+        if (typeof page.removeAttribute === 'function' && page.hasAttribute && page.hasAttribute('hidden')) page.removeAttribute('hidden');
+        if (page.hidden === true) page.hidden = false;
+        if (page.style && page.style.display === 'none') {
+          var orig = (page.getAttribute && page.getAttribute('data-sdm-orig-display')) || '';
+          page.style.display = orig || '';
+        }
+      }
+    });
+
+    if (typeof primary.setAttribute === 'function') {
+      primary.setAttribute('data-sdm-merged', '1');
+      primary.setAttribute('data-sdm-topic', String(activeIdx));
+      primary.setAttribute('data-topic-idx', String(activeIdx));
+      primary.setAttribute('data-sdm-page-index', String(activeIdx));
+    }
+    if (typeof container.setAttribute === 'function') {
+      container.setAttribute('data-sdm-merged', '1');
+      container.setAttribute('data-sdm-topic', String(activeIdx));
+      container.setAttribute('data-topic-idx', String(activeIdx));
+      container.setAttribute('data-sdm-page-index', String(activeIdx));
+    }
+
+    Array.prototype.slice.call(primary.querySelectorAll('.sdm-cur-topic')).forEach(function (n) {
+      n.textContent = String(activeIdx + 1);
+    });
+    Array.prototype.slice.call(primary.querySelectorAll('.sdm-tot-topic')).forEach(function (n) {
+      n.textContent = String(allPages.length);
+    });
+    Array.prototype.slice.call(primary.querySelectorAll('[data-sdm-nav]')).forEach(function (navBtn) {
+      var navDir = String(navBtn.getAttribute('data-sdm-nav') || '').toLowerCase().trim();
+      if (navDir === 'prev' || navDir === 'previous' || navDir === '-1' || navDir === 'first') {
+        navBtn.disabled = (activeIdx === 0);
+      } else if (navDir === 'next' || navDir === '+1' || navDir === '1' || navDir === 'last') {
+        navBtn.disabled = (activeIdx === allPages.length - 1);
+      }
+    });
+
+    return primary;
+  }
+
   function setSdmPage(container, pageIndex, opts) {
     var options = opts || {};
     if (!container || !container.querySelectorAll) return -1;
     var book = (container.matches && container.matches('.sdm-book'))
       ? container
-      : (container.querySelector ? container.querySelector('.sdm-book') : null);
+      : (mergeDuplicateSdmBooks(container) || (container.querySelector ? container.querySelector('.sdm-book') : null));
     var scope = book || container;
     var owner = getSdmMountOwner(container);
 
     var pages = Array.prototype.slice.call(scope.querySelectorAll('.sdm-page'));
     if (!pages.length) return -1;
-    var pills = Array.prototype.slice.call(scope.querySelectorAll('[data-sdm-topic-btn]'));
-    if (!pills.length && owner && owner !== scope && owner.querySelectorAll) {
-      pills = Array.prototype.slice.call(owner.querySelectorAll('[data-sdm-topic-btn]'));
+    var pills = Array.prototype.slice.call(scope.querySelectorAll(SDM_PILL_SELECTOR));
+    if (!pills.length && !book && owner && owner !== scope && owner.querySelectorAll) {
+      pills = Array.prototype.slice.call(owner.querySelectorAll(SDM_PILL_SELECTOR));
     }
 
     var parsed = parseInt(pageIndex, 10);
@@ -2518,10 +2696,16 @@
 
   function mountContainer(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (!el.matches || !el.matches(MOUNT_SELECTOR)) return false;
+    var isSelfBook = !!(el.matches && el.matches('.sdm-book'));
+    var isMountTarget = !!(el.matches && el.matches(MOUNT_SELECTOR));
+    if (!isMountTarget && !isSelfBook) return false;
+
+    if (!isSelfBook) {
+      mergeDuplicateSdmBooks(el);
+    }
 
     var mountedHeader = false;
-    if (el.getAttribute('data-tts-mounted') !== '1') {
+    if (isMountTarget && el.getAttribute('data-tts-mounted') !== '1') {
       el.setAttribute('data-tts-mounted', '1');
 
       var bar = document.createElement('div');
@@ -2550,8 +2734,10 @@
       mountedHeader = true;
     }
 
-    var mountedSdm = mountSdmControls(el);
-    var mountedParas = mountParagraphButtons(el);
+    var sdmScope = isSelfBook ? el : (getSdmBookEl(el) || el);
+    var mountedSdm = mountSdmControls(sdmScope);
+    var owner = isMountTarget ? el : (getSdmMountOwner(el) || el);
+    var mountedParas = mountParagraphButtons(owner, sdmScope);
     return mountedHeader || mountedSdm || mountedParas > 0;
   }
 
@@ -2703,16 +2889,18 @@
       return;
     }
 
-    var topicBtn = closestSafe(target, '[data-sdm-topic-btn]');
+    var topicBtn = closestSafe(target, SDM_PILL_SELECTOR);
     if (topicBtn) {
       e.__csSdmHandled = true;
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
-      var host = resolveSdmHostFromTarget(topicBtn);
-      if (!host) return;
-      var book = getSdmBookEl(host) || host;
-      var allTopicBtns = Array.prototype.slice.call(book.querySelectorAll('[data-sdm-topic-btn]'));
-      if (!allTopicBtns.length) allTopicBtns = collectSdmScopedNodes(host, '[data-sdm-topic-btn]');
+      var book = closestSafe(topicBtn, '.sdm-book');
+      if (!book) {
+        var host = resolveSdmHostFromTarget(topicBtn);
+        book = host ? (getSdmBookEl(host) || host) : null;
+      }
+      if (!book) return;
+      var allTopicBtns = Array.prototype.slice.call(book.querySelectorAll(SDM_PILL_SELECTOR));
       var idx = allTopicBtns.indexOf(topicBtn);
       if (idx < 0) idx = parseSdmIndexAttr(topicBtn, ['data-sdm-topic-btn', 'data-topic-idx', 'data-page-idx'], 0);
       handleSdmTopicSwitch(book, idx, 'topic-btn');
@@ -2724,9 +2912,12 @@
       e.__csSdmHandled = true;
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
-      var navHost = resolveSdmHostFromTarget(navBtn);
-      if (!navHost) return;
-      var navBook = getSdmBookEl(navHost) || navHost;
+      var navBook = closestSafe(navBtn, '.sdm-book');
+      if (!navBook) {
+        var navHost = resolveSdmHostFromTarget(navBtn);
+        navBook = navHost ? (getSdmBookEl(navHost) || navHost) : null;
+      }
+      if (!navBook) return;
       var pages = getSdmPages(navBook);
       if (!pages.length) return;
       var curIdx = readSdmTopicIndex(navBook);
@@ -2754,6 +2945,7 @@
       closestSafe(target, '.sdm-countdown') ||
       closestSafe(target, '.sdm-a') ||
       closestSafe(target, '[data-sdm-topic-btn]') ||
+      closestSafe(target, '.sdm-topic-pill') ||
       closestSafe(target, '[data-sdm-nav]') ||
       closestSafe(target, '[data-sdm-reveal]') ||
       closestSafe(target, 'button, a, input, select, textarea')
@@ -2944,6 +3136,7 @@
     setRate: setRate,
     setQuestionDelay: setQuestionDelay,
     setSdmPage: setSdmPage,
+    mergeDuplicateSdmBooks: mergeDuplicateSdmBooks,
     mountSdmControls: mountSdmControls,
     getState: getState,
     extractBlocks: extractBlocks,
