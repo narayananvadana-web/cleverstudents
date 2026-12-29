@@ -1979,14 +1979,261 @@
     }
   }
 
+  function normalizeSdmKey(str) {
+    return String(str || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/🔊/g, ' ')
+      .replace(/\blisten\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function getSdmPageTitleKey(page) {
+    if (!page) return '';
+    if (typeof page.getAttribute === 'function') {
+      var attrTitle = page.getAttribute('data-topic-title') || page.getAttribute('data-title') || '';
+      if (attrTitle && normalizeSdmKey(attrTitle)) return normalizeSdmKey(attrTitle);
+    }
+    if (page.querySelector) {
+      var heading = page.querySelector('h1, h2, h3, h4, .sdm-topic-title, .topic-title, .sdm-heading');
+      if (heading) {
+        var hKey = normalizeSdmKey(heading.textContent || heading.innerText || '');
+        if (hKey) return hKey;
+      }
+    }
+    return '';
+  }
+
+  function getSdmPageBodyInfo(page) {
+    if (!page) return { len: 0, head: '', tail: '', fp: '' };
+    var rawText = '';
+    if (typeof page.cloneNode === 'function') {
+      var clone = page.cloneNode(true);
+      if (clone.querySelectorAll) {
+        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-pager, .sdm-pills, .sdm-reveal-btn, .sdm-countdown, button, script, style').forEach(function (n) {
+          if (typeof n.remove === 'function') n.remove();
+          else if (n.parentNode && typeof n.parentNode.removeChild === 'function') n.parentNode.removeChild(n);
+        });
+      }
+      rawText = clone.innerText || clone.textContent || '';
+    } else {
+      rawText = page.innerText || page.textContent || '';
+    }
+    var norm = normalizeSdmKey(rawText);
+    var head = norm.slice(0, 160);
+    var tail = norm.slice(-80);
+    return { len: norm.length, head: head, tail: tail, fp: norm.length + ':' + head + '|' + tail };
+  }
+
+  function removeDomNode(node) {
+    if (!node) return;
+    if (typeof node.remove === 'function') node.remove();
+    else if (node.parentNode && typeof node.parentNode.removeChild === 'function') node.parentNode.removeChild(node);
+  }
+
+  function dedupeSdmBookTopics(book, owner) {
+    var summary = { removedPages: 0, removedPills: 0, totalPages: 0, totalPills: 0, activeIdx: 0 };
+    if (!book || book.nodeType !== 1 || !book.querySelectorAll) return summary;
+
+    var origPages = Array.prototype.slice.call(book.querySelectorAll('.sdm-page'));
+    var origPills = Array.prototype.slice.call(book.querySelectorAll(SDM_PILL_SELECTOR));
+    if (!origPages.length && !origPills.length) return summary;
+
+    var aligned = (origPills.length === origPages.length && origPages.length > 0);
+    var origActiveIdx = -1;
+    for (var ai = 0; ai < origPages.length; ai++) {
+      if (origPages[ai].classList && (origPages[ai].classList.contains('is-active') || origPages[ai].classList.contains('sdm-page-active'))) {
+        origActiveIdx = ai;
+        break;
+      }
+    }
+
+    var seenIds = {};
+    var seenBodyFps = {};
+    var seenTitleHeads = {};
+    var keptPages = [];
+    var keptPills = [];
+    var keptActiveIdx = -1;
+
+    for (var i = 0; i < origPages.length; i++) {
+      var pg = origPages[i];
+      var pid = (pg.id && String(pg.id).trim()) ? String(pg.id).trim() : '';
+      var titleKey = getSdmPageTitleKey(pg);
+      if (!titleKey && aligned && origPills[i]) {
+        titleKey = normalizeSdmKey(origPills[i].textContent || origPills[i].innerText || '');
+      }
+      var body = getSdmPageBodyInfo(pg);
+      var head80 = body.head.slice(0, 80);
+      var isDup = false;
+
+      if (pid && seenIds[pid]) {
+        isDup = true;
+      } else if (body.len >= 25 && seenBodyFps[body.fp]) {
+        isDup = true;
+      } else if (titleKey && titleKey.length >= 3 && seenTitleHeads[titleKey]) {
+        var heads = seenTitleHeads[titleKey];
+        if (body.len < 25 || heads.indexOf(head80) !== -1) {
+          isDup = true;
+        }
+      }
+
+      if (isDup) {
+        removeDomNode(pg);
+        summary.removedPages++;
+        if (aligned && origPills[i]) {
+          removeDomNode(origPills[i]);
+          summary.removedPills++;
+        }
+        continue;
+      }
+
+      if (pid) seenIds[pid] = true;
+      if (body.len >= 25) seenBodyFps[body.fp] = true;
+      if (titleKey && titleKey.length >= 3) {
+        if (!seenTitleHeads[titleKey]) seenTitleHeads[titleKey] = [];
+        seenTitleHeads[titleKey].push(head80);
+      }
+
+      if (i === origActiveIdx) keptActiveIdx = keptPages.length;
+      keptPages.push(pg);
+      if (aligned && origPills[i]) keptPills.push(origPills[i]);
+    }
+
+    if (!aligned) {
+      var titleCounts = {};
+      for (var tc = 0; tc < keptPages.length; tc++) {
+        var tk = getSdmPageTitleKey(keptPages[tc]);
+        if (tk) titleCounts[tk] = (titleCounts[tk] || 0) + 1;
+      }
+      var currentPills = Array.prototype.slice.call(book.querySelectorAll(SDM_PILL_SELECTOR));
+      var seenPillIds = {};
+      var seenPillCounts = {};
+      for (var p = 0; p < currentPills.length; p++) {
+        var pill = currentPills[p];
+        var pillId = (pill.id && String(pill.id).trim()) ? String(pill.id).trim() : '';
+        var pillLabel = normalizeSdmKey(pill.textContent || pill.innerText || '');
+        var allowed = (pillLabel && titleCounts[pillLabel]) ? titleCounts[pillLabel] : 1;
+        var seenCount = (pillLabel && seenPillCounts[pillLabel]) ? seenPillCounts[pillLabel] : 0;
+        var dupPill = false;
+        if (pillId && seenPillIds[pillId]) {
+          dupPill = true;
+        } else if (currentPills.length > keptPages.length && pillLabel && pillLabel.length >= 2 && seenCount >= allowed) {
+          dupPill = true;
+        }
+        if (dupPill) {
+          removeDomNode(pill);
+          summary.removedPills++;
+          continue;
+        }
+        if (pillId) seenPillIds[pillId] = true;
+        if (pillLabel && pillLabel.length >= 2) seenPillCounts[pillLabel] = seenCount + 1;
+        keptPills.push(pill);
+      }
+    }
+
+    var activeIdx = 0;
+    if (keptPages.length) {
+      if (keptActiveIdx >= 0) {
+        activeIdx = keptActiveIdx;
+      } else {
+        var attrActive = parseSdmIndexAttr(book, ['data-sdm-topic', 'data-topic-idx', 'data-sdm-page-index'], 0);
+        activeIdx = Math.max(0, Math.min(keptPages.length - 1, attrActive >= 0 ? attrActive : 0));
+      }
+    }
+
+    keptPills.forEach(function (btn, idx) {
+      var isOn = (idx === activeIdx);
+      if (typeof btn.setAttribute === 'function') {
+        btn.setAttribute('data-topic-idx', String(idx));
+        if (btn.hasAttribute && btn.hasAttribute('data-sdm-topic-btn')) {
+          btn.setAttribute('data-sdm-topic-btn', String(idx));
+        }
+        btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+        btn.setAttribute('aria-selected', isOn ? 'true' : 'false');
+      }
+      if (btn.classList) {
+        if (typeof btn.classList.toggle === 'function') btn.classList.toggle('is-active', isOn);
+        else if (isOn) btn.classList.add('is-active');
+        else btn.classList.remove('is-active');
+      }
+    });
+
+    keptPages.forEach(function (page, idx) {
+      var isOn = (idx === activeIdx);
+      if (typeof page.setAttribute === 'function') {
+        page.setAttribute('data-topic-idx', String(idx));
+        page.setAttribute('data-sdm-page-index', String(idx));
+        page.setAttribute('aria-hidden', isOn ? 'false' : 'true');
+      }
+      if (page.classList) {
+        if (typeof page.classList.toggle === 'function') {
+          page.classList.toggle('is-active', isOn);
+          page.classList.toggle('sdm-page-active', isOn);
+        } else if (isOn) {
+          page.classList.add('is-active');
+          page.classList.add('sdm-page-active');
+        } else {
+          page.classList.remove('is-active');
+          page.classList.remove('sdm-page-active');
+        }
+      }
+      if (isOn) {
+        if (typeof page.removeAttribute === 'function' && page.hasAttribute && page.hasAttribute('hidden')) page.removeAttribute('hidden');
+        if (page.hidden === true) page.hidden = false;
+        if (page.style && page.style.display === 'none') {
+          var orig = (page.getAttribute && page.getAttribute('data-sdm-orig-display')) || '';
+          page.style.display = orig || '';
+        }
+      }
+    });
+
+    var targets = [book];
+    if (owner && owner !== book) targets.push(owner);
+    targets.forEach(function (t) {
+      if (t && typeof t.setAttribute === 'function') {
+        t.setAttribute('data-sdm-topic', String(activeIdx));
+        t.setAttribute('data-topic-idx', String(activeIdx));
+        t.setAttribute('data-sdm-page-index', String(activeIdx));
+        t.setAttribute('data-sdm-deduped', '1');
+      }
+    });
+
+    Array.prototype.slice.call(book.querySelectorAll('.sdm-cur-topic')).forEach(function (n) {
+      n.textContent = String(keptPages.length ? (activeIdx + 1) : 0);
+    });
+    Array.prototype.slice.call(book.querySelectorAll('.sdm-tot-topic')).forEach(function (n) {
+      n.textContent = String(keptPages.length);
+    });
+    Array.prototype.slice.call(book.querySelectorAll('[data-sdm-nav]')).forEach(function (navBtn) {
+      var navDir = String(navBtn.getAttribute('data-sdm-nav') || '').toLowerCase().trim();
+      if (navDir === 'prev' || navDir === 'previous' || navDir === '-1' || navDir === 'first') {
+        navBtn.disabled = (activeIdx === 0);
+      } else if (navDir === 'next' || navDir === '+1' || navDir === '1' || navDir === 'last') {
+        navBtn.disabled = (activeIdx >= keptPages.length - 1);
+      }
+    });
+
+    summary.totalPages = keptPages.length;
+    summary.totalPills = keptPills.length;
+    summary.activeIdx = activeIdx;
+    return summary;
+  }
+
   function mergeDuplicateSdmBooks(container) {
     if (!container || container.nodeType !== 1 || !container.querySelectorAll) return null;
-    if (container.matches && container.matches('.sdm-book')) return container;
+    if (container.matches && container.matches('.sdm-book')) {
+      dedupeSdmBookTopics(container, getSdmMountOwner(container));
+      return container;
+    }
     var books = getTopLevelSdmBooks(container);
     if (!books.length) return null;
-    if (books.length === 1) return books[0];
-
     var primary = books[0];
+    if (books.length === 1) {
+      dedupeSdmBookTopics(primary, container);
+      return primary;
+    }
+
     var primaryPills = Array.prototype.slice.call(primary.querySelectorAll(SDM_PILL_SELECTOR));
     var pillHost = (primaryPills.length && primaryPills[0].parentNode)
       ? primaryPills[0].parentNode
@@ -1998,15 +2245,6 @@
       ? primaryPages[primaryPages.length - 1].parentNode
       : primary;
     var pageInsertAfter = primaryPages.length ? primaryPages[primaryPages.length - 1] : null;
-
-    // Remember active page index from primary before merging
-    var activeIdx = 0;
-    for (var ai = 0; ai < primaryPages.length; ai++) {
-      if (primaryPages[ai].classList && (primaryPages[ai].classList.contains('is-active') || primaryPages[ai].classList.contains('sdm-page-active'))) {
-        activeIdx = ai;
-        break;
-      }
-    }
 
     for (var bi = 1; bi < books.length; bi++) {
       var sec = books[bi];
@@ -2036,98 +2274,20 @@
       }
 
       // Remove secondary .sdm-book wrapper so duplicate pills/pagers never render in two places
-      if (typeof sec.remove === 'function') sec.remove();
-      else if (sec.parentNode && typeof sec.parentNode.removeChild === 'function') sec.parentNode.removeChild(sec);
+      removeDomNode(sec);
     }
 
     // Dedupe any extra .sdm-pager bars inside primary
     var pagers = Array.prototype.slice.call(primary.querySelectorAll('.sdm-pager'));
     for (var pr = 1; pr < pagers.length; pr++) {
-      if (typeof pagers[pr].remove === 'function') pagers[pr].remove();
-      else if (pagers[pr].parentNode && typeof pagers[pr].parentNode.removeChild === 'function') pagers[pr].parentNode.removeChild(pagers[pr]);
+      removeDomNode(pagers[pr]);
     }
 
-    // Re-index ALL pills & pages 0..N-1
-    var allPills = Array.prototype.slice.call(primary.querySelectorAll(SDM_PILL_SELECTOR));
-    var allPages = Array.prototype.slice.call(primary.querySelectorAll('.sdm-page'));
-    if (allPages.length) {
-      activeIdx = Math.max(0, Math.min(allPages.length - 1, activeIdx));
-    }
+    if (typeof primary.setAttribute === 'function') primary.setAttribute('data-sdm-merged', '1');
+    if (typeof container.setAttribute === 'function') container.setAttribute('data-sdm-merged', '1');
 
-    allPills.forEach(function (btn, i) {
-      var isOn = (i === activeIdx);
-      if (typeof btn.setAttribute === 'function') {
-        btn.setAttribute('data-topic-idx', String(i));
-        if (btn.hasAttribute && btn.hasAttribute('data-sdm-topic-btn')) {
-          btn.setAttribute('data-sdm-topic-btn', String(i));
-        }
-        btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
-        btn.setAttribute('aria-selected', isOn ? 'true' : 'false');
-      }
-      if (btn.classList) {
-        if (typeof btn.classList.toggle === 'function') btn.classList.toggle('is-active', isOn);
-        else if (isOn) btn.classList.add('is-active');
-        else btn.classList.remove('is-active');
-      }
-    });
-
-    allPages.forEach(function (page, i) {
-      var isOn = (i === activeIdx);
-      if (typeof page.setAttribute === 'function') {
-        page.setAttribute('data-topic-idx', String(i));
-        page.setAttribute('data-sdm-page-index', String(i));
-        page.setAttribute('aria-hidden', isOn ? 'false' : 'true');
-      }
-      if (page.classList) {
-        if (typeof page.classList.toggle === 'function') {
-          page.classList.toggle('is-active', isOn);
-          page.classList.toggle('sdm-page-active', isOn);
-        } else if (isOn) {
-          page.classList.add('is-active');
-          page.classList.add('sdm-page-active');
-        } else {
-          page.classList.remove('is-active');
-          page.classList.remove('sdm-page-active');
-        }
-      }
-      if (isOn) {
-        if (typeof page.removeAttribute === 'function' && page.hasAttribute && page.hasAttribute('hidden')) page.removeAttribute('hidden');
-        if (page.hidden === true) page.hidden = false;
-        if (page.style && page.style.display === 'none') {
-          var orig = (page.getAttribute && page.getAttribute('data-sdm-orig-display')) || '';
-          page.style.display = orig || '';
-        }
-      }
-    });
-
-    if (typeof primary.setAttribute === 'function') {
-      primary.setAttribute('data-sdm-merged', '1');
-      primary.setAttribute('data-sdm-topic', String(activeIdx));
-      primary.setAttribute('data-topic-idx', String(activeIdx));
-      primary.setAttribute('data-sdm-page-index', String(activeIdx));
-    }
-    if (typeof container.setAttribute === 'function') {
-      container.setAttribute('data-sdm-merged', '1');
-      container.setAttribute('data-sdm-topic', String(activeIdx));
-      container.setAttribute('data-topic-idx', String(activeIdx));
-      container.setAttribute('data-sdm-page-index', String(activeIdx));
-    }
-
-    Array.prototype.slice.call(primary.querySelectorAll('.sdm-cur-topic')).forEach(function (n) {
-      n.textContent = String(activeIdx + 1);
-    });
-    Array.prototype.slice.call(primary.querySelectorAll('.sdm-tot-topic')).forEach(function (n) {
-      n.textContent = String(allPages.length);
-    });
-    Array.prototype.slice.call(primary.querySelectorAll('[data-sdm-nav]')).forEach(function (navBtn) {
-      var navDir = String(navBtn.getAttribute('data-sdm-nav') || '').toLowerCase().trim();
-      if (navDir === 'prev' || navDir === 'previous' || navDir === '-1' || navDir === 'first') {
-        navBtn.disabled = (activeIdx === 0);
-      } else if (navDir === 'next' || navDir === '+1' || navDir === '1' || navDir === 'last') {
-        navBtn.disabled = (activeIdx === allPages.length - 1);
-      }
-    });
-
+    // Strip duplicate topic pills/pages, re-index 0..N-1, and sync .sdm-tot-topic to actual page count
+    dedupeSdmBookTopics(primary, container);
     return primary;
   }
 
@@ -3137,6 +3297,7 @@
     setQuestionDelay: setQuestionDelay,
     setSdmPage: setSdmPage,
     mergeDuplicateSdmBooks: mergeDuplicateSdmBooks,
+    dedupeSdmBookTopics: dedupeSdmBookTopics,
     mountSdmControls: mountSdmControls,
     getState: getState,
     extractBlocks: extractBlocks,
