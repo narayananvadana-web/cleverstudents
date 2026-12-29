@@ -463,6 +463,255 @@
   }
 
   // ---------------------------------------------------------
+  // 2b. TELUGU TTS NORMALIZER ([TTS_SINGLE_INSTRUCTION - TELUGU INDIAN SOCIETY])
+  // ---------------------------------------------------------
+  var TE_ONES = ['సున్నా', 'ఒకటి', 'రెండు', 'మూడు', 'నాలుగు', 'ఐదు', 'ఆరు', 'ఏడు', 'ఎనిమిది', 'తొమ్మిది'];
+  var TE_TEENS = ['పది', 'పదకొండు', 'పన్నెండు', 'పదమూడు', 'పద్నాలుగు', 'పదిహేను', 'పదహారు', 'పదిహేడు', 'పద్దెనిమిది', 'పంతొమ్మిది'];
+  var TE_TENS = ['', '', 'ఇరవై', 'ముప్పై', 'నలభై', 'యాభై', 'అరవై', 'డెబ్బై', 'ఎనభై', 'తొంభై'];
+  var TE_ORDINALS_0_19 = [
+    'సున్నావ', 'మొదటి', 'రెండవ', 'మూడవ', 'నాల్గవ', 'ఐదవ', 'ఆరవ', 'ఏడవ', 'ఎనిమిదవ', 'తొమ్మిదవ',
+    'పదవ', 'పదకొండవ', 'పన్నెండవ', 'పదమూడవ', 'పద్నాలుగవ', 'పదిహేనవ', 'పదహారవ', 'పదిహేడవ', 'పద్దెనిమిదవ', 'పంతొమ్మిదవ'
+  ];
+  var TE_LIST_ITEMS = {
+    1: 'మొదటి అంశం',
+    2: 'రెండవ అంశం',
+    3: 'మూడవ అంశం',
+    4: 'నాల్గవ అంశం',
+    5: 'ఐదవ అంశం',
+    6: 'ఆరవ అంశం',
+    7: 'ఏడవ అంశం',
+    8: 'ఎనిమిదవ అంశం',
+    9: 'తొమ్మిదవ అంశం',
+    10: 'పదవ అంశం'
+  };
+  var ROMAN_TO_INT = {
+    I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10,
+    XI: 11, XII: 12, XIII: 13, XIV: 14, XV: 15
+  };
+  var TE_ABBR_RULES = [
+    { re: /\bu\/s\.?\b/gi, rep: 'సెక్షన్ కింద' },
+    { re: /\be\.g\.,?\s*/gi, rep: 'ఉదాహరణకు ' },
+    { re: /\bi\.e\.,?\s*/gi, rep: 'అంటే ' },
+    { re: /\betc\.(?=\s|$|[.,;:])/gi, rep: 'మొదలైనవి' },
+    { re: /\bvs\.?(?=\s|$)/gi, rep: 'వర్సెస్' },
+    { re: /\bArt\.\s*/gi, rep: 'ఆర్టికల్ ' },
+    { re: /\bSec\.\s*/gi, rep: 'సెక్షన్ ' },
+    { re: /\bGPDP\b/gi, rep: 'జీ పీ డీ పీ' },
+    { re: /\bPVTG\b/gi, rep: 'పీ వీ టీ జీ' },
+    { re: /\bPOCSO\b/gi, rep: 'పోక్సో' },
+    { re: /\bNCRB\b/gi, rep: 'ఎన్ సీ ఆర్ బీ' },
+    { re: /\bNHRC\b/gi, rep: 'ఎన్ హెచ్ ఆర్ సీ' },
+    { re: /\bNCSC\b/gi, rep: 'ఎన్ సీ ఎస్ సీ' },
+    { re: /\bNCST\b/gi, rep: 'ఎన్ సీ ఎస్ టీ' },
+    { re: /\bNCBC\b/gi, rep: 'ఎన్ సీ బీ సీ' },
+    { re: /\bNCW\b/gi, rep: 'ఎన్ సీ డబ్ల్యూ' },
+    { re: /\bOBC\b/gi, rep: 'ఓ బీ సీ' },
+    { re: /\bEWS\b/gi, rep: 'ఈ డబ్ల్యూ ఎస్' },
+    { re: /\bDNT\b/gi, rep: 'డీ ఎన్ టీ' },
+    { re: /\bRTI\b/gi, rep: 'ఆర్ టీ ఐ' },
+    { re: /\bPIL\b/gi, rep: 'పీ ఐ ఎల్' },
+    { re: /\bNGO\b/gi, rep: 'ఎన్ జీ ఓ' },
+    { re: /\bSHG\b/gi, rep: 'ఎస్ హెచ్ జీ' },
+    { re: /\bSC\b/g, rep: 'ఎస్ సీ' },
+    { re: /\bST\b/g, rep: 'ఎస్ టీ' },
+    { re: /\bBC\b/g, rep: 'బీ సీ' },
+    { re: /\bOC\b/g, rep: 'ఓ సీ' }
+  ];
+
+  function intToTeluguWords(num) {
+    var n = Math.floor(Math.abs(Number(num)));
+    if (!isFinite(n)) return String(num);
+    if (n === 0) return TE_ONES[0];
+    if (n < 10) return TE_ONES[n];
+    if (n < 20) return TE_TEENS[n - 10];
+    if (n < 100) {
+      var t = Math.floor(n / 10);
+      var r = n % 10;
+      return r ? (TE_TENS[t] + ' ' + TE_ONES[r]) : TE_TENS[t];
+    }
+
+    var parts = [];
+    if (n >= 10000000) {
+      var cr = Math.floor(n / 10000000);
+      n = n % 10000000;
+      parts.push((cr === 1 ? 'ఒక కోటి' : intToTeluguWords(cr) + (n > 0 ? ' కోట్ల' : ' కోట్లు')));
+    }
+    if (n >= 100000) {
+      var lk = Math.floor(n / 100000);
+      n = n % 100000;
+      parts.push((lk === 1 ? 'ఒక లక్ష' : intToTeluguWords(lk) + (n > 0 ? ' లక్షల' : ' లక్షలు')));
+    }
+    if (n >= 1000) {
+      var th = Math.floor(n / 1000);
+      n = n % 1000;
+      parts.push((th === 1 ? 'ఒక వేయి' : intToTeluguWords(th) + (n > 0 ? ' వేల' : ' వేలు')));
+    }
+    if (n >= 100) {
+      var hu = Math.floor(n / 100);
+      n = n % 100;
+      if (hu === 1) {
+        parts.push(n > 0 ? 'వంద' : 'వంద');
+      } else {
+        parts.push(TE_ONES[hu] + (n > 0 ? ' వందల' : ' వందలు'));
+      }
+    }
+    if (n > 0) {
+      parts.push(intToTeluguWords(n));
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function decimalToTeluguWords(rawNum) {
+    var clean = String(rawNum || '').replace(/,/g, '');
+    if (clean.indexOf('.') === -1) {
+      return intToTeluguWords(parseInt(clean, 10));
+    }
+    var split = clean.split('.');
+    var intPart = parseInt(split[0] || '0', 10) || 0;
+    var fracDigits = String(split[1] || '').split('').map(function (d) {
+      var idx = parseInt(d, 10);
+      return isNaN(idx) ? d : TE_ONES[idx];
+    }).join(' ');
+    return intToTeluguWords(intPart) + ' పాయింట్ ' + fracDigits;
+  }
+
+  function yearToTeluguWords(yearNum) {
+    var y = parseInt(yearNum, 10);
+    if (y >= 1900 && y <= 1999) {
+      var r19 = y - 1900;
+      return r19 ? ('పందొమ్మిది వందల ' + intToTeluguWords(r19)) : 'పందొమ్మిది వందలు';
+    }
+    if (y >= 1800 && y <= 1899) {
+      var r18 = y - 1800;
+      return r18 ? ('పద్దెనిమిది వందల ' + intToTeluguWords(r18)) : 'పద్దెనిమిది వందలు';
+    }
+    if (y >= 1700 && y <= 1799) {
+      var r17 = y - 1700;
+      return r17 ? ('పదిహేడు వందల ' + intToTeluguWords(r17)) : 'పదిహేడు వందలు';
+    }
+    if (y >= 2000 && y <= 2099) {
+      var r20 = y - 2000;
+      return r20 ? ('రెండు వేల ' + intToTeluguWords(r20)) : 'రెండు వేలు';
+    }
+    return intToTeluguWords(y);
+  }
+
+  function ordinalToTeluguWords(num) {
+    var n = parseInt(num, 10);
+    if (!isFinite(n) || n < 0) return String(num);
+    if (n < 20) return TE_ORDINALS_0_19[n];
+    if (n < 100) {
+      var t = Math.floor(n / 10);
+      var r = n % 10;
+      return r ? (TE_TENS[t] + ' ' + TE_ORDINALS_0_19[r]) : (TE_TENS[t] + 'వ');
+    }
+    return intToTeluguWords(n) + 'వ';
+  }
+
+  function normalizeForTTS(text, lang) {
+    var s = String(text || '');
+    if (!s.trim()) return '';
+
+    var target = resolveTargetLocale(lang || selectedLang);
+    var base = target.split('-')[0];
+    var isTelugu = (base === 'te') || hasTeluguScript(s);
+
+    // 1. Strip citations [1], [12, 13], footnote marks, pipes, and non-speakable symbols
+    s = s.replace(/\[\s*\d+(?:\s*[,–\-]\s*\d+)*\s*\]/g, ' ');
+    s = s.replace(/[†‡§¶•▪●◆►▸★☆✓✔]/g, ' ');
+    s = s.replace(/\|+/g, ', ');
+
+    if (!isTelugu) {
+      s = s.replace(/[\[\]{}()]/g, ' ');
+      s = s.replace(/\//g, ' ');
+      s = s.replace(/\s+/g, ' ').trim();
+      return s;
+    }
+
+    // 2. Prevent list/Roman time traps BEFORE stripping punctuation
+    // e.g. "1. ", "1: ", "2) " at start or after sentence break/newline
+    s = s.replace(/(^|[\n;।.!?]\s*)(\d{1,2})\s*[.:)]\s+/g, function (_, pre, numStr) {
+      var n = parseInt(numStr, 10);
+      if (TE_LIST_ITEMS[n]) return pre + TE_LIST_ITEMS[n] + ', ';
+      return pre + 'పాయింట్ ' + intToTeluguWords(n) + ', ';
+    });
+
+    // Roman numeral list labels (I., II:, III), IV.) and standalone Roman markers in Telugu context
+    s = s.replace(/(^|[\n;।.!?]\s*)(XV|XIV|XIII|XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)\s*[.:)]\s+/g, function (_, pre, rom) {
+      var val = ROMAN_TO_INT[rom];
+      return val ? (pre + (TE_LIST_ITEMS[val] || ('పాయింట్ ' + intToTeluguWords(val))) + ', ') : _;
+    });
+    s = s.replace(/(^|[\s(])(XIV|XIII|XII|XI|IX|VIII|VII|VI|IV|III|II)(?=[\s).,;:\-]|$)/g, function (match, pre, rom) {
+      var val = ROMAN_TO_INT[rom];
+      return val ? (pre + (TE_LIST_ITEMS[val] || ('పాయింట్ ' + intToTeluguWords(val)))) : match;
+    });
+    // Standalone Roman I when paired with Telugu words like "భాగం I" / "అధ్యాయం I" / "షెడ్యూల్ I"
+    s = s.replace(/((?:భాగం|అధ్యాయం|షెడ్యూల్|ప్రకరణం|పట్టిక|దశ|విభాగం)\s+)I(?=[\s).,;:]|$)/g, '$1మొదటి అంశం');
+
+    // 3. Expand abbreviations (before stripping slashes/dots)
+    for (var i = 0; i < TE_ABBR_RULES.length; i++) {
+      s = s.replace(TE_ABBR_RULES[i].re, TE_ABBR_RULES[i].rep);
+    }
+
+    // 4. Currency (₹ / Rs.) + optional decimal/scale word
+    s = s.replace(/(?:₹|Rs\.?)\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(కోట్లు|కోట్ల|లక్షలు|లక్షల|వేలు|వేల)?/gi, function (_, numStr, unit) {
+      var word = decimalToTeluguWords(numStr);
+      if (unit) {
+        var oblUnit = unit.replace(/లు$/, 'ల').replace(/ట్లు$/, 'ట్ల');
+        return word + ' ' + oblUnit + ' రూపాయలు';
+      }
+      word = word.replace(/వేలు$/, 'వేల').replace(/లక్షలు$/, 'లక్షల').replace(/కోట్లు$/, 'కోట్ల');
+      return word + ' రూపాయలు';
+    });
+
+    // 5. Ranges with optional % (e.g., 50-60%, 50–60%, 10-20)
+    s = s.replace(/(\d{1,3}(?:,\d{2,3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*[-–—]\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(%)?/g, function (_, a, b, pct) {
+      return decimalToTeluguWords(a) + ' నుండి ' + decimalToTeluguWords(b) + (pct ? ' శాతం' : '');
+    });
+
+    // 6. Ratios (e.g., 1:2, 3:4:5)
+    s = s.replace(/\b(\d+)\s*:\s*(\d+)(?:\s*:\s*(\d+))?\b/g, function (_, a, b, c) {
+      var res = intToTeluguWords(parseInt(a, 10)) + ' నిష్పత్తి ' + intToTeluguWords(parseInt(b, 10));
+      if (c !== undefined) res += ' నిష్పత్తి ' + intToTeluguWords(parseInt(c, 10));
+      return res;
+    });
+
+    // 7. Percentages (e.g., 50%, 12.5%)
+    s = s.replace(/(\d{1,3}(?:,\d{2,3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*%/g, function (_, numStr) {
+      return decimalToTeluguWords(numStr) + ' శాతం';
+    });
+
+    // 8. Ordinals (e.g., 73rd, 74th, 42nd, 1st, 2nd, 3rd)
+    s = s.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, function (_, numStr) {
+      return ordinalToTeluguWords(numStr);
+    });
+
+    // 9. Years in context (1800-2099, e.g., "1955 చట్టం" -> "పందొమ్మిది వందల యాభై ఐదు చట్టం")
+    s = s.replace(/\b(1[7-9]\d{2}|20\d{2})\b/g, function (yr) {
+      return yearToTeluguWords(yr);
+    });
+
+    // 10. Indian-formatted numbers and decimals (e.g., 1,25,000 -> ఒక లక్ష ఇరవై ఐదు వేలు; 12.5 -> పన్నెండు పాయింట్ ఐదు)
+    s = s.replace(/\b\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\b/g, function (numStr) {
+      return decimalToTeluguWords(numStr);
+    });
+    s = s.replace(/\b\d+\.\d+\b/g, function (numStr) {
+      return decimalToTeluguWords(numStr);
+    });
+    s = s.replace(/\b\d+\b/g, function (numStr) {
+      return intToTeluguWords(parseInt(numStr, 10));
+    });
+
+    // 11. Strip remaining brackets, slashes, pipes, and excessive punctuation
+    s = s.replace(/[\[\]{}()]/g, ' ');
+    s = s.replace(/\//g, ' ');
+    s = s.replace(/[*_~`^]/g, ' ');
+    s = s.replace(/\s*,\s*,+/g, ', ');
+    s = s.replace(/\s+/g, ' ').trim();
+    return s;
+  }
+
+  // ---------------------------------------------------------
   // 3. SCREEN WAKE LOCK
   // ---------------------------------------------------------
   async function requestWakeLock() {
@@ -1226,7 +1475,32 @@
       return;
     }
     if (idx >= ttsQueue.length) {
+      var doneContainer = activeContainer;
+      var doneTopicIdx = -1;
+      if (doneContainer && typeof doneContainer.getAttribute === 'function') {
+        var rawTIdx = doneContainer.getAttribute('data-topic-idx');
+        if (rawTIdx === null || rawTIdx === '') rawTIdx = doneContainer.getAttribute('data-sdm-page-index');
+        if (rawTIdx !== null && rawTIdx !== '') {
+          var parsedTIdx = parseInt(rawTIdx, 10);
+          if (!isNaN(parsedTIdx) && parsedTIdx >= 0) doneTopicIdx = parsedTIdx;
+        }
+      }
+      var doneDetail = {
+        container: doneContainer,
+        chapterId: activeChapterId || (doneContainer && doneContainer.getAttribute ? (doneContainer.getAttribute('data-chapter-id') || '') : ''),
+        topicIdx: doneTopicIdx,
+        iframeDomId: activeIframeDomId,
+        lang: selectedLang,
+        rate: selectedRate,
+        paragraphIndex: activeParagraphIndex,
+        paragraphText: activeParagraphText
+      };
       stopAllSpeech();
+      try {
+        if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new window.CustomEvent('cs-tts-chapter-complete', { detail: doneDetail }));
+        }
+      } catch (e) {}
       return;
     }
 
@@ -1346,7 +1620,13 @@
       missingVoiceMessage = '';
     }
 
-    var utterance = new window.SpeechSynthesisUtterance(text);
+    var spokenText = normalizeForTTS(text, effectiveLang);
+    if (!spokenText) {
+      speakNextChunk(idx + 1, token);
+      return;
+    }
+
+    var utterance = new window.SpeechSynthesisUtterance(spokenText);
     window._activeUtterance = utterance;
 
     var bestVoice = getBestVoice(effectiveLang);
@@ -1401,7 +1681,11 @@
   // 7. DOM EXTRACTION & AUTO-MOUNT
   // ---------------------------------------------------------
   function isInsideSdmAnswer(el) {
-    return !!(el && el.closest && el.closest('.sdm-a'));
+    return !!(el && el.closest && (
+      el.closest('.sdm-a') ||
+      el.closest('[hidden]') ||
+      el.closest('[data-sdm-answer-hidden="1"]')
+    ));
   }
 
   function isInsideSdmChrome(el) {
@@ -1438,6 +1722,7 @@
     }
     if (typeof container.setAttribute === 'function') {
       container.setAttribute('data-sdm-page-index', String(targetIdx));
+      container.setAttribute('data-topic-idx', String(targetIdx));
     }
     var pager = container.querySelector ? container.querySelector('.sdm-pager') : null;
     if (pager) {
@@ -1451,7 +1736,7 @@
     try {
       if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
         window.dispatchEvent(new window.CustomEvent('cs-sdm-page', {
-          detail: { container: container, pageIndex: targetIdx, totalPages: pages.length }
+          detail: { container: container, pageIndex: targetIdx, topicIdx: targetIdx, totalPages: pages.length }
         }));
       }
     } catch (e) {}
@@ -1608,7 +1893,7 @@
     if (typeof el.cloneNode === 'function') {
       var clone = el.cloneNode(true);
       if (clone.querySelectorAll) {
-        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-a, .sdm-reveal-btn, .sdm-countdown, .sdm-pager, button, script, style').forEach(function (node) {
+        clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-a, .sdm-a-hidden, [hidden], [data-sdm-answer-hidden="1"], .sdm-reveal-btn, .sdm-countdown, .sdm-pager, button, script, style').forEach(function (node) {
           node.remove();
         });
       }
@@ -2107,6 +2392,7 @@
     showTeluguMissingVoiceBanner: showTeluguMissingVoiceBanner,
     getBestVoice: getBestVoice,
     splitIntoMicroChunks: splitIntoMicroChunks,
+    normalizeForTTS: normalizeForTTS,
     requestWakeLock: requestWakeLock,
     releaseWakeLock: releaseWakeLock,
     playTextQueue: playTextQueue,

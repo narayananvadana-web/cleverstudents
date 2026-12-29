@@ -1083,16 +1083,17 @@
         target.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
         return;
       }
+      var isSdmBook = /sdm-book|sdm-page|sdm-qa-item/i.test(raw);
       var hasScriptTag = /<script\b/i.test(raw);
       var hasHtmlDocOrStyle = /<!doctype|<html|<head|<style/i.test(raw);
       var safeIdAttr = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
       var scopeSel = '.theory-inline-host[data-inline-id="' + safeIdAttr + '"]';
 
-      if (!hasScriptTag) {
-        if (hasHtmlDocOrStyle) {
+      if (!hasScriptTag || isSdmBook) {
+        if (hasHtmlDocOrStyle || isSdmBook) {
           var frag = extractSafeInlineFragment(raw, scopeSel);
           var inlineHost = document.createElement('div');
-          inlineHost.className = 'theory-inline-host';
+          inlineHost.className = 'theory-inline-host' + (isSdmBook ? ' sdm-direct-host' : '');
           inlineHost.setAttribute('data-inline-id', safeIdAttr);
           inlineHost.innerHTML = frag.fullHtml;
           target.innerHTML = '';
@@ -1103,7 +1104,7 @@
         if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
           window.CSTTS.mountContainer(el);
         }
-        scheduleLanguageReapply(180);
+        scheduleLanguageReapply(120);
         return;
       }
 
@@ -1162,6 +1163,50 @@
         target.appendChild(ifr);
       }
     }
+
+    function resolveSdmContainerEl(containerOrId) {
+      if (containerOrId && typeof containerOrId === 'object' && containerOrId.nodeType === 1) return containerOrId;
+      if (typeof containerOrId === 'string' && containerOrId) {
+        var found = document.getElementById(containerOrId);
+        if (found) return found;
+      }
+      return document.querySelector('#content-area .sdm-book') || document.querySelector('#content-area [data-theory="true"].show') || document.querySelector('#content-area [data-theory="true"]');
+    }
+
+    window.renderSdmTopic = function(containerOrId, topicIdx) {
+      var el = resolveSdmContainerEl(containerOrId);
+      if (!el) return -1;
+      var targetIdx = (typeof topicIdx === 'number' && !isNaN(topicIdx) && topicIdx >= 0) ? Math.floor(topicIdx) : 0;
+      if (el.querySelectorAll) {
+        el.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
+        el.classList.remove('tts-reading-now');
+      }
+      if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
+        var switched = window.CSTTS.setSdmPage(el, targetIdx);
+        if (switched >= 0) targetIdx = switched;
+      } else if (el.querySelectorAll) {
+        var pages = el.querySelectorAll('.sdm-page');
+        if (pages.length) {
+          targetIdx = Math.max(0, Math.min(pages.length - 1, targetIdx));
+          for (var i = 0; i < pages.length; i++) {
+            var active = (i === targetIdx);
+            pages[i].classList.toggle('sdm-page-active', active);
+            pages[i].setAttribute('aria-hidden', active ? 'false' : 'true');
+          }
+        }
+      }
+      el.setAttribute('data-topic-idx', String(targetIdx));
+      el.setAttribute('data-sdm-page-index', String(targetIdx));
+      if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+        window.CSTTS.mountContainer(el);
+      }
+      scheduleLanguageReapply(120);
+      return targetIdx;
+    };
+
+    window.sdmGoPage = function(containerOrId, topicIdx) {
+      return window.renderSdmTopic(containerOrId, topicIdx);
+    };
 
     function toggleTheoryTranslateView(id, forcedMode) {
       var cur = THEORY_VIEW_MODE[id] || 'interactive';
@@ -1725,10 +1770,13 @@
         : function(t) { return [t]; };
       try {
         var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
-        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar, .cs-tts-para-btn').forEach(function(n) { n.remove(); });
-        var rawBlocks = Array.prototype.slice.call(doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag'));
+        doc.querySelectorAll('script, style, noscript, .cs-tts-mount-bar, .cs-tts-para-btn, .sdm-a, .sdm-a-hidden, [hidden], [data-sdm-answer-hidden="1"], .sdm-reveal-btn, .sdm-countdown, .sdm-pager').forEach(function(n) { n.remove(); });
+        var rawBlocks = Array.prototype.slice.call(doc.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag, .sdm-q'));
         var leafBlocks = rawBlocks.filter(function(b) {
-          return !b.querySelector('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag');
+          var ownerQ = b.closest ? b.closest('.sdm-q') : null;
+          if (ownerQ && ownerQ !== b) return false;
+          if (b.matches && b.matches('.sdm-q')) return true;
+          return !b.querySelector('h1, h2, h3, h4, p, li, blockquote, .concept-rule, .deep-explanation, .execution-tag, .sdm-q');
         });
         if (leafBlocks.length) {
           leafBlocks.forEach(function(b) {
@@ -1815,39 +1863,80 @@
       return resolved;
     }
 
+    var lastSyncedChapterId = '';
+    var lastSyncedTopicIdx = -1;
+
+    function resolveTtsLocaleFromPayload(lang) {
+      if (!lang) return LANG_TO_TTS_LOCALE[readPrefLang()] || 'en-IN';
+      var norm = normalizeUiLang(lang);
+      return LANG_TO_TTS_LOCALE[norm] || 'en-IN';
+    }
+
     function displaySyncedChapter(payload) {
       if (!payload) return null;
       var targetSub = mapKeyToSubject(payload.subject || sub || 'History');
-      studyType = 'theory';
-      sub = targetSub;
-      subCategory = 'ALL';
-      buildDynamicSubCategories();
-      refreshUI();
-
-      // Match existing rendered chapter container by chapterId or title
-      var candidates = document.querySelectorAll('#content-area [data-theory="true"]');
-      var matched = null;
       var targetId = String(payload.chapterId || '').trim();
-      var targetTitle = String(payload.title || '').trim().toLowerCase();
+      var targetTopicIdx = (typeof payload.topicIdx === 'number' && !isNaN(payload.topicIdx) && payload.topicIdx >= 0)
+        ? Math.floor(payload.topicIdx)
+        : -1;
+      var sameChapterOpen = (studyType === 'theory' && sub === targetSub && targetId && lastSyncedChapterId === targetId);
+      var existingMatched = null;
 
-      for (var i = 0; i < candidates.length; i++) {
-        var el = candidates[i];
-        var cid = String(el.getAttribute('data-chapter-id') || '').trim();
-        var ctitle = String(el.getAttribute('data-chapter-title') || '').trim().toLowerCase();
-        if ((targetId && cid === targetId) || (targetTitle && ctitle === targetTitle)) {
-          matched = el;
-          break;
+      if (sameChapterOpen) {
+        var existingCands = document.querySelectorAll('#content-area [data-theory="true"]');
+        for (var c = 0; c < existingCands.length; c++) {
+          if (String(existingCands[c].getAttribute('data-chapter-id') || '').trim() === targetId) {
+            existingMatched = existingCands[c];
+            break;
+          }
         }
       }
 
+      var matched = existingMatched;
+      if (!matched) {
+        studyType = 'theory';
+        sub = targetSub;
+        subCategory = 'ALL';
+        buildDynamicSubCategories();
+        refreshUI();
+
+        // Match existing rendered chapter container by chapterId or title
+        var candidates = document.querySelectorAll('#content-area [data-theory="true"]');
+        var targetTitle = String(payload.title || '').trim().toLowerCase();
+
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          var cid = String(el.getAttribute('data-chapter-id') || '').trim();
+          var ctitle = String(el.getAttribute('data-chapter-title') || '').trim().toLowerCase();
+          if ((targetId && cid === targetId) || (targetTitle && ctitle === targetTitle)) {
+            matched = el;
+            break;
+          }
+        }
+      }
+
+      var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(payload.content || ''));
       if (matched) {
+        if (payload.content && !SYL_CONTENT_MAP[matched.id]) {
+          SYL_CONTENT_MAP[matched.id] = payload.content;
+        }
         window.tog(matched.id, true);
         if (payload.content && !SYL_CONTENT_MAP[matched.id]) {
           var bodyEl = matched.querySelector('.theory-body') || matched;
-          bodyEl.innerHTML = payload.content;
+          if (isSdmContent) {
+            var sdmFrag = extractSafeInlineFragment(payload.content, '.theory-inline-host[data-inline-id="live_sdm"]');
+            var sdmHost = document.createElement('div');
+            sdmHost.className = 'theory-inline-host sdm-direct-host';
+            sdmHost.setAttribute('data-inline-id', 'live_sdm');
+            sdmHost.innerHTML = sdmFrag.fullHtml;
+            bodyEl.innerHTML = '';
+            bodyEl.appendChild(sdmHost);
+          } else {
+            bodyEl.innerHTML = payload.content;
+          }
         }
       } else {
-        // Chapter not yet in cached DB.theory — inject a temporary synced Theory card
+        // Chapter not yet in cached DB.theory — inject a temporary synced Theory card in direct DOM
         var ca = document.getElementById('content-area');
         if (ca) {
           var tmpId = 'live_synced_chapter';
@@ -1867,7 +1956,16 @@
           box.setAttribute('data-chapter-title', String(payload.title || 'Live Theory Chapter'));
           var bodyDiv = document.createElement('div');
           bodyDiv.className = 'theory-body';
-          bodyDiv.innerHTML = payload.content || '';
+          if (isSdmContent) {
+            var tmpFrag = extractSafeInlineFragment(payload.content || '', '.theory-inline-host[data-inline-id="live_synced_body"]');
+            var tmpHost = document.createElement('div');
+            tmpHost.className = 'theory-inline-host sdm-direct-host';
+            tmpHost.setAttribute('data-inline-id', 'live_synced_body');
+            tmpHost.innerHTML = tmpFrag.fullHtml;
+            bodyDiv.appendChild(tmpHost);
+          } else {
+            bodyDiv.innerHTML = payload.content || '';
+          }
           box.appendChild(bodyDiv);
           wrap.appendChild(head);
           wrap.appendChild(box);
@@ -1877,9 +1975,22 @@
       }
 
       if (matched) {
-        if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+        // Clear old highlights before switching topic or paragraph
+        if (matched.querySelectorAll) {
+          matched.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
+          matched.classList.remove('tts-reading-now');
+        }
+        // Switch .sdm-book to the synced topicIdx FIRST if provided
+        if (targetTopicIdx >= 0 && typeof window.renderSdmTopic === 'function') {
+          window.renderSdmTopic(matched, targetTopicIdx);
+        } else if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
           window.CSTTS.mountContainer(matched);
         }
+        lastSyncedChapterId = targetId || String(matched.getAttribute('data-chapter-id') || '');
+        if (targetTopicIdx >= 0) lastSyncedTopicIdx = targetTopicIdx;
+
+        scheduleLanguageReapply(120);
+
         var hasTargetPara = (typeof payload.paragraphIndex === 'number' && payload.paragraphIndex >= 0) || !!payload.paragraphText;
         var matchedIframe = matched.querySelector ? matched.querySelector('iframe.syl-iframe') : null;
         if (matchedIframe) {
@@ -1918,7 +2029,7 @@
           if (!hasTargetPara && typeof matched.scrollIntoView === 'function') {
             try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
           }
-        } else if (hasTargetPara && !/<!doctype|<html/i.test(payload.content || '')) {
+        } else if (hasTargetPara && (isSdmContent || !/<!doctype|<html/i.test(payload.content || ''))) {
           highlightSyncedParagraph(matched, payload);
         } else if (typeof matched.scrollIntoView === 'function') {
           try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
@@ -1941,21 +2052,25 @@
 
     function playLivePayload(payload, containerEl) {
       if (!payload || !window.CSTTS) return;
-      var lang = payload.lang || 'en-IN';
+      var lang = resolveTtsLocaleFromPayload(payload.lang);
       var rate = (typeof payload.rate === 'number' && !isNaN(payload.rate)) ? payload.rate : 1.0;
 
       window.CSTTS.setLanguage(lang);
       window.CSTTS.setRate(rate);
 
       var raw = payload.content || '';
+      var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(raw)) || !!(containerEl && containerEl.querySelector && containerEl.querySelector('.sdm-page, .sdm-qa-item'));
       var ifr = (containerEl && containerEl.querySelector) ? containerEl.querySelector('iframe.syl-iframe') : null;
-      if (containerEl && !ifr && !/<!doctype|<html/i.test(raw)) {
+      if (containerEl && !ifr && (isSdmContent || !/<!doctype|<html/i.test(raw))) {
+        if (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0 && typeof window.renderSdmTopic === 'function') {
+          window.renderSdmTopic(containerEl, payload.topicIdx);
+        }
         var resolved = resolveSyncedParagraph(containerEl, payload);
         window.CSTTS.playContainer(containerEl, {
           lang: lang,
           rate: rate,
           startEl: resolved.el || undefined,
-          paragraphIndex: resolved.index >= 0 ? resolved.index : payload.paragraphIndex,
+          paragraphIndex: resolved.index >= 0 ? resolved.index : (payload.paragraphIndex || 0),
           paragraphText: payload.paragraphText
         });
       } else {
@@ -1974,17 +2089,27 @@
     function handleLiveTtsSync(payload) {
       if (!payload || typeof payload !== 'object' || !payload.action) return;
       activeLivePayload = payload;
+      var topicSuffix = (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0)
+        ? (' [Page ' + (payload.topicIdx + 1) + ']')
+        : '';
       var paraSuffix = (typeof payload.paragraphIndex === 'number' && payload.paragraphIndex >= 0)
         ? (' (¶' + (payload.paragraphIndex + 1) + ')')
         : '';
-      var label = (payload.subject ? payload.subject + ' — ' : '') + (payload.title || 'Theory Chapter') + paraSuffix;
+      var label = (payload.subject ? payload.subject + ' — ' : '') + (payload.title || 'Theory Chapter') + topicSuffix + paraSuffix;
 
       if (payload.action === 'play') {
+        var incomingTopicChanged = (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0 && payload.topicIdx !== lastSyncedTopicIdx);
+        var incomingChapterChanged = (payload.chapterId && String(payload.chapterId) !== lastSyncedChapterId);
         pendingLivePayload = payload;
         var containerEl = displaySyncedChapter(payload);
         updateStudentLiveBanner('🔴 LIVE: ' + label, true);
         if (liveAudioUnlocked) {
           showLiveUnlockBanner(false);
+          if (incomingTopicChanged || incomingChapterChanged) {
+            if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') {
+              window.CSTTS.stopAllSpeech(true);
+            }
+          }
           playLivePayload(payload, containerEl);
         } else {
           showLiveUnlockBanner(true);
@@ -2023,6 +2148,7 @@
         }
       } else if (payload.action === 'stop') {
         pendingLivePayload = null;
+        lastSyncedTopicIdx = -1;
         showLiveUnlockBanner(false);
         updateStudentLiveBanner('⏹ Live session ended: ' + label, true);
         var curBox = (window.CSTTS && window.CSTTS.getState && window.CSTTS.getState().activeContainer) || null;
@@ -2032,6 +2158,19 @@
         }
       }
     }
+
+    window.addEventListener('cs-tts-chapter-complete', function(ev) {
+      var detail = ev && ev.detail ? ev.detail : null;
+      if (detail && detail.container && typeof window.renderSdmTopic === 'function') {
+        var pages = detail.container.querySelectorAll ? detail.container.querySelectorAll('.sdm-page') : [];
+        if (pages.length && typeof detail.topicIdx === 'number' && detail.topicIdx + 1 < pages.length) {
+          // Wait for Admin broadcast in Live Classroom; in solo mode update banner cleanly
+          if (!activeLivePayload || activeLivePayload.action !== 'play') {
+            updateStudentLiveBanner('✅ Completed Page ' + (detail.topicIdx + 1) + ' of ' + pages.length, true);
+          }
+        }
+      }
+    });
 
     function enableLiveAudioAndSync() {
       liveAudioUnlocked = true;
