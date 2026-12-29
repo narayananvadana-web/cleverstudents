@@ -1468,6 +1468,12 @@
     speakNextChunk(0, myToken);
   }
 
+  function normalizeTeluguForTTS(rawText, lang) {
+    var input = String(rawText === undefined || rawText === null ? '' : rawText);
+    if (!input.trim()) return '';
+    return normalizeForTTS(input, lang || selectedLang);
+  }
+
   function speakNextChunk(idx, token) {
     if (token !== sessionToken || !isPlayingQueue || isPausedQueue) return;
     if (!synth || !hasUtterance) {
@@ -1620,7 +1626,7 @@
       missingVoiceMessage = '';
     }
 
-    var spokenText = normalizeForTTS(text, effectiveLang);
+    var spokenText = normalizeTeluguForTTS(text, effectiveLang);
     if (!spokenText) {
       speakNextChunk(idx + 1, token);
       return;
@@ -2393,6 +2399,7 @@
     getBestVoice: getBestVoice,
     splitIntoMicroChunks: splitIntoMicroChunks,
     normalizeForTTS: normalizeForTTS,
+    normalizeTeluguForTTS: normalizeTeluguForTTS,
     requestWakeLock: requestWakeLock,
     releaseWakeLock: releaseWakeLock,
     playTextQueue: playTextQueue,
