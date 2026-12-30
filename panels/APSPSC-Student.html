@@ -668,28 +668,87 @@
       }
     }
 
-    // ==================== 0.2-SECOND DIRECT SUPABASE LOADER (METADATA ONLY) ====================
-    async function fastLoadAllAPPSCData() {
-      var db = await window.supabaseReady;
-      var matLoader = (window.supabaseData && typeof window.supabaseData.getCourseMaterialMeta === 'function')
-        ? window.supabaseData.getCourseMaterialMeta('appsc', ['syllabus', 'theory', 'essay'])
-        : (async function() {
-            // Narrow metadata-only fallback (never content_html or metadata JSON blob)
-            var cols = 'id,legacy_key,material_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index,updated_at';
-            var mRes = await db.from('study_materials').select(cols).eq('course', 'appsc').limit(1000);
-            if (mRes && mRes.error) {
-              mRes = await db.from('study_materials').select('id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index').eq('course', 'appsc').limit(1000);
-            }
-            return (mRes && mRes.data) || [];
-          })();
+    // ==================== 0.2-SECOND DIRECT SUPABASE LOADER (METADATA ONLY + CACHE) ====================
+    var APPSC_META_CACHE_TTL_MS = 3 * 60 * 1000;
+    var APPSC_MAT_META_KEY = 'cs_appsc_meta_mat_v1';
+    var APPSC_QUIZ_META_KEY = 'cs_appsc_meta_quiz_v1';
 
-      var [matRowsRaw, quizRes] = await Promise.all([
-        matLoader,
-        db.from('quiz_sets').select('*').eq('course', 'appsc').limit(1000)
-      ]);
+    function readSessionMetaCache(storageKey) {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return null;
+        var raw = sessionStorage.getItem(storageKey);
+        if (!raw) return null;
+        var parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.rows) || typeof parsed.ts !== 'number') return null;
+        return parsed;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function writeSessionMetaCache(storageKey, rows) {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage || !Array.isArray(rows)) return;
+        sessionStorage.setItem(storageKey, JSON.stringify({ ts: Date.now(), rows: rows }));
+      } catch (e) {}
+    }
+
+    async function fetchQuizSetMetaRows(db) {
+      if (window.supabaseData && typeof window.supabaseData.getQuizSetMeta === 'function') {
+        return await window.supabaseData.getQuizSetMeta('appsc');
+      }
+      // Narrow metadata-only fallback (never select('*') or full metadata blob)
+      var cols = 'id,quiz_key,legacy_key,title,group_name,stage,subject,sub_subject,topic,sub_topic,order_index';
+      var qRes = await db.from('quiz_sets').select(cols).eq('course', 'appsc').limit(1000);
+      if (qRes && qRes.error) {
+        qRes = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+      }
+      return (qRes && qRes.data) || [];
+    }
+
+    async function fetchMaterialMetaRows(db) {
+      if (window.supabaseData && typeof window.supabaseData.getCourseMaterialMeta === 'function') {
+        return await window.supabaseData.getCourseMaterialMeta('appsc', ['syllabus', 'theory', 'essay']);
+      }
+      // Narrow metadata-only fallback (never content_html or metadata JSON blob)
+      var cols = 'id,legacy_key,material_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index,updated_at';
+      var mRes = await db.from('study_materials').select(cols).eq('course', 'appsc').limit(1000);
+      if (mRes && mRes.error) {
+        mRes = await db.from('study_materials').select('id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index').eq('course', 'appsc').limit(1000);
+      }
+      return (mRes && mRes.data) || [];
+    }
+
+    async function fastLoadAllAPPSCData(opts) {
+      var options = opts || {};
+      var now = Date.now();
+      var cachedMat = !options.force ? readSessionMetaCache(APPSC_MAT_META_KEY) : null;
+      var cachedQuiz = !options.force ? readSessionMetaCache(APPSC_QUIZ_META_KEY) : null;
+      var matFresh = !!(cachedMat && (now - cachedMat.ts) < APPSC_META_CACHE_TTL_MS);
+      var quizFresh = !!(cachedQuiz && (now - cachedQuiz.ts) < APPSC_META_CACHE_TTL_MS);
+
+      var matRowsRaw, quizRowsRaw;
+      if (matFresh && quizFresh) {
+        matRowsRaw = cachedMat.rows;
+        quizRowsRaw = cachedQuiz.rows;
+      } else {
+        var db = await window.supabaseReady;
+        var results = await Promise.all([
+          matFresh ? Promise.resolve(cachedMat.rows) : fetchMaterialMetaRows(db).then(function(rows) {
+            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_MAT_META_KEY, rows);
+            return rows;
+          }),
+          quizFresh ? Promise.resolve(cachedQuiz.rows) : fetchQuizSetMetaRows(db).then(function(rows) {
+            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_QUIZ_META_KEY, rows);
+            return rows;
+          })
+        ]);
+        matRowsRaw = results[0];
+        quizRowsRaw = results[1];
+      }
 
       var matRows = Array.isArray(matRowsRaw) ? matRowsRaw : ((matRowsRaw && matRowsRaw.data) || []);
-      var quizRows = (quizRes && quizRes.data) || [];
+      var quizRows = Array.isArray(quizRowsRaw) ? quizRowsRaw : ((quizRowsRaw && quizRowsRaw.data) || []);
 
       var sylMap = {}, essayMap = {};
       matRows.forEach(function(r) {
@@ -843,11 +902,12 @@
         var m = r.metadata || {};
         var k = r.quiz_key || r.legacy_key || r.id;
         var info = extractCleanHierarchyFromDBRow(r);
+        var rawCnt = (r.count !== undefined && r.count !== null) ? r.count : m.count;
 
         quizMap[k] = {
           id: r.id,
           key: k,
-          count: Number(m.count) || 20,
+          count: Number(rawCnt) || 20,
           group: info.group,
           stage: info.stage,
           subject: info.subject,

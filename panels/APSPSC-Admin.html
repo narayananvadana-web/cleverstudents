@@ -526,16 +526,26 @@
     }
 
       if (key === 'appscQuestionBank_index') {
-        var res = await db.from('quiz_sets').select('*').eq('course', 'appsc').limit(1000);
-        var rows = (res && res.data) || [];
+        var rows = [];
+        if (window.supabaseData && typeof window.supabaseData.getQuizSetMeta === 'function') {
+          rows = await window.supabaseData.getQuizSetMeta('appsc');
+        } else {
+          var qCols = 'id,quiz_key,legacy_key,title,group_name,stage,subject,sub_subject,topic,sub_topic,order_index';
+          var res = await db.from('quiz_sets').select(qCols).eq('course', 'appsc').limit(1000);
+          if (res && res.error) {
+            res = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+          }
+          rows = (res && res.data) || [];
+        }
         var idx = {};
         rows.forEach(function(r) {
           var m = r.metadata || {};
           var k = r.quiz_key || r.legacy_key || r.id;
           var info = extractCleanHierarchyFromDBRow(r);
+          var rawCnt = (r.count !== undefined && r.count !== null) ? r.count : m.count;
           idx[k] = {
             id: r.id,
-            count: Number(m.count) || 20,
+            count: Number(rawCnt) || 20,
             group: info.group,
             stage: info.stage,
             subject: info.subject,
