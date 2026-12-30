@@ -198,6 +198,77 @@
       gap: 10px;
       margin-bottom: 10px;
     }
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--mut);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      white-space: nowrap;
+    }
+    .size-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      white-space: nowrap;
+    }
+    .size-badge.warn,
+    .theory-group-warn {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+      white-space: nowrap;
+    }
+    body.light-mode .size-badge {
+      background: #e0f2fe;
+      color: #0369a1;
+      border-color: #7dd3fc;
+    }
+    body.light-mode .size-badge.warn,
+    body.light-mode .theory-group-warn {
+      background: #fef3c7;
+      color: #92400e;
+      border-color: #f59e0b;
+    }
+    .lazy-loading-box,
+    .chunk-progress {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      background: rgba(30, 41, 59, 0.55);
+      color: var(--mut);
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    body.light-mode .lazy-loading-box,
+    body.light-mode .chunk-progress {
+      background: #f1f5f9;
+      color: #334155;
+    }
   </style>
   <link rel="stylesheet" href="/css/cs-tts.css">
   <script src="/js/cs-tts.js" defer></script>
@@ -475,10 +546,48 @@
         });
         return idx;
       }
-      if (key === 'appscSyllabus' || key === 'appscTheory' || key === 'appscEssay') {
-        var sRes = (key === 'appscEssay')
-          ? await db.from('study_materials').select('*').eq('course', 'appsc').eq('material_type', 'essay').limit(1000)
-          : await db.from('study_materials').select('*').eq('course', 'appsc').in('material_type', ['syllabus', 'theory']).limit(1000);
+      if (key === 'appscSyllabus' || key === 'appscTheory') {
+        var tRows = [];
+        if (window.supabaseData && typeof window.supabaseData.getCourseMaterialMeta === 'function') {
+          tRows = await window.supabaseData.getCourseMaterialMeta('appsc', ['syllabus', 'theory']);
+        } else {
+          // Fallback: narrow metadata-only select (never content_html or metadata JSON blob)
+          var metaCols = 'id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index,updated_at';
+          var mRes = await db.from('study_materials').select(metaCols).eq('course', 'appsc').in('material_type', ['syllabus', 'theory']).limit(1000);
+          if (mRes && mRes.error) {
+            var mResFallback = await db.from('study_materials').select('id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index').eq('course', 'appsc').in('material_type', ['syllabus', 'theory']).limit(1000);
+            tRows = (mResFallback && mResFallback.data) || [];
+          } else {
+            tRows = (mRes && mRes.data) || [];
+          }
+        }
+        var tMap = {};
+        tRows.forEach(function(r) {
+          var k = r.legacy_key || r.material_key || r.id;
+          var rawSubj = r.subject || 'History';
+          var cached = theoryContentCache[k];
+          tMap[k] = {
+            id: r.id,
+            key: k,
+            materialType: r.material_type || 'theory',
+            title: r.title || 'Untitled',
+            group: r.group_name || 'Group 1',
+            stage: r.stage || 'Prelims',
+            subject: mapKeyToSubject(rawSubj),
+            subSubject: r.sub_subject || rawSubj || 'General',
+            topic: r.topic || r.title || 'General',
+            order: r.order_index || 0,
+            updatedAt: r.updated_at || r.created_at || (cached && cached.updatedAt) || null,
+            topicCount: cached ? cached.topicCount : ((typeof r.topic_count === 'number') ? r.topic_count : null),
+            contentBytes: cached ? cached.bytes : ((typeof r.content_bytes === 'number') ? r.content_bytes : null),
+            content: cached ? cached.content : undefined,
+            _contentLoaded: !!cached
+          };
+        });
+        return tMap;
+      }
+      if (key === 'appscEssay') {
+        var sRes = await db.from('study_materials').select('*').eq('course', 'appsc').eq('material_type', 'essay').limit(1000);
         var sRows = (sRes && sRes.data) || [];
         var sMap = {};
         sRows.forEach(function(r) {
@@ -488,14 +597,16 @@
           sMap[k] = {
             id: r.id,
             key: k,
-            materialType: r.material_type || (key === 'appscEssay' ? 'essay' : 'syllabus'),
+            materialType: r.material_type || 'essay',
             title: r.title || m.title || 'Untitled',
             group: r.group_name || m.group || 'Group 1',
             stage: r.stage || m.stage || 'Prelims',
             subject: mapKeyToSubject(rawSubj),
             subSubject: r.sub_subject || m.subSubject || rawSubj || 'General',
             topic: r.topic || m.topic || r.title || 'General',
+            updatedAt: r.updated_at || m.updatedAt || null,
             content: r.content_html || m.content || '',
+            _contentLoaded: true,
             order: r.order_index || m.order || 0
           };
         });
@@ -549,6 +660,273 @@
     var currentFilters = { subject: 'ALL', subSubject: 'ALL', sort: 'manual' };
     window.skippedRowsData = "";
     window.currentEditingQs = null;
+
+    // ============ LAZY THEORY PAYLOAD CACHE & CHUNKED RENDERER ============
+    var theoryContentCache = {};   // key -> { content, bytes, topicCount, updatedAt, loadedAt }
+    var theoryLoadPromises = {};   // key -> Promise<string>
+    var activeTheoryRenderGen = 0; // bumped on subject/tab switch to cancel stale chunked renders
+    var activeEditToken = 0;       // bumped on each editGenericItem call to prevent race overwrites
+    var CHUNK_RENDER_BYTES = 60 * 1024;   // 60 KB threshold for chunked async DOM insertion
+    var HEAVY_CHAPTER_BYTES = 150 * 1024; // 150 KB warning badge threshold per chapter
+    var LARGE_GROUP_CHAPTERS = 12;        // 12+ chapters triggers large-group warning badge
+    var LARGE_GROUP_BYTES = 500 * 1024;   // 500 KB+ loaded triggers large-group warning badge
+
+    function yieldToMain() {
+      return new Promise(function(resolve) {
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(function() { setTimeout(resolve, 0); });
+        } else {
+          setTimeout(resolve, 0);
+        }
+      });
+    }
+
+    function formatBytes(bytes) {
+      if (typeof bytes !== 'number' || !isFinite(bytes) || bytes < 0) return '';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function formatShortDate(raw) {
+      if (!raw) return '';
+      try {
+        var d = new Date(raw);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' });
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function estimateTopicCount(html) {
+      if (!html || typeof html !== 'string') return 0;
+      var sdmMatches = html.match(/class\s*=\s*["'][^"']*\bsdm-page\b/gi);
+      if (sdmMatches && sdmMatches.length) return sdmMatches.length;
+      var hMatches = html.match(/<h[12]\b[^>]*>/gi);
+      return (hMatches && hMatches.length) ? hMatches.length : 1;
+    }
+
+    function updateTheoryRowMetaUI(key) {
+      var item = allData.theory && allData.theory[key];
+      if (!item) return;
+      var safeId = String(key).replace(/[^a-zA-Z0-9_-]/g, '_');
+      var sizeEl = document.getElementById('th_size_' + safeId);
+      if (sizeEl && typeof item.contentBytes === 'number') {
+        var isHeavy = item.contentBytes >= HEAVY_CHAPTER_BYTES;
+        sizeEl.className = 'size-badge' + (isHeavy ? ' warn' : '');
+        sizeEl.textContent = (isHeavy ? '⚠️ ' : '📦 ') + formatBytes(item.contentBytes);
+        sizeEl.title = isHeavy ? 'Large chapter HTML (chunked lazy render)' : 'Chapter HTML size';
+      }
+      var topicEl = document.getElementById('th_topics_' + safeId);
+      if (topicEl && typeof item.topicCount === 'number' && item.topicCount > 0) {
+        topicEl.textContent = '📑 ' + item.topicCount + ' topic' + (item.topicCount === 1 ? '' : 's');
+        topicEl.style.display = 'inline-flex';
+      }
+    }
+
+    async function hydrateTheoryContent(key, opts) {
+      var options = opts || {};
+      var store = allData.theory || allData[currentTab] || {};
+      var item = store[key];
+      if (!item) return '';
+      if (!options.force) {
+        if (theoryContentCache[key] && typeof theoryContentCache[key].content === 'string') {
+          item.content = theoryContentCache[key].content;
+          item.contentBytes = theoryContentCache[key].bytes;
+          item.topicCount = theoryContentCache[key].topicCount;
+          item._contentLoaded = true;
+          return item.content;
+        }
+        if (item._contentLoaded && typeof item.content === 'string') {
+          return item.content;
+        }
+      }
+      if (theoryLoadPromises[key] && !options.force) {
+        return theoryLoadPromises[key];
+      }
+
+      var promise = (async function() {
+        var content = '';
+        var updatedAt = item.updatedAt || null;
+        var topicCount = null;
+        var bytes = 0;
+
+        if (window.supabaseData && typeof window.supabaseData.getCourseMaterialContent === 'function') {
+          var loaded = await window.supabaseData.getCourseMaterialContent(item.id || key, 'appsc');
+          if (loaded) {
+            content = loaded.content || '';
+            updatedAt = loaded.updatedAt || updatedAt;
+            topicCount = loaded.topicCount;
+            bytes = (typeof loaded.contentBytes === 'number') ? loaded.contentBytes : content.length;
+          }
+        } else {
+          var db = await window.supabaseReady;
+          var targetId = item.id || key;
+          var isUuidStr = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(targetId));
+          var res = isUuidStr
+            ? await db.from('study_materials').select('id,content_html,metadata').eq('id', targetId).maybeSingle()
+            : await db.from('study_materials').select('id,content_html,metadata').eq('course', 'appsc').eq('legacy_key', String(key)).maybeSingle();
+          var row = res && res.data;
+          if (row) {
+            var meta = row.metadata || {};
+            content = (typeof row.content_html === 'string' && row.content_html) ? row.content_html : (meta.content || '');
+            bytes = content.length;
+          }
+        }
+
+        if (topicCount === null) topicCount = estimateTopicCount(content);
+        if (!bytes) bytes = content.length;
+
+        theoryContentCache[key] = {
+          content: content,
+          bytes: bytes,
+          topicCount: topicCount,
+          updatedAt: updatedAt,
+          loadedAt: Date.now()
+        };
+        item.content = content;
+        item.contentBytes = bytes;
+        item.topicCount = topicCount;
+        if (updatedAt) item.updatedAt = updatedAt;
+        item._contentLoaded = true;
+        updateTheoryRowMetaUI(key);
+        return content;
+      })();
+
+      theoryLoadPromises[key] = promise;
+      try {
+        return await promise;
+      } finally {
+        if (theoryLoadPromises[key] === promise) delete theoryLoadPromises[key];
+      }
+    }
+
+    async function renderTheoryPreviewChunked(prevEl, key, html) {
+      if (!prevEl) return;
+      var myToken = (prevEl._renderToken = (prevEl._renderToken || 0) + 1);
+      var myGen = activeTheoryRenderGen;
+      var isStale = function() {
+        return prevEl._renderToken !== myToken || activeTheoryRenderGen !== myGen || !prevEl.classList.contains('show');
+      };
+
+      var raw = String(html || '');
+      if (!raw.trim()) {
+        prevEl.innerHTML = '<p style="color:var(--mut);">No content yet.</p>';
+        prevEl.setAttribute('data-lazy-preview', '0');
+        prevEl.classList.add('theory-content');
+        prevEl.setAttribute('data-theory', 'true');
+        return;
+      }
+
+      if (raw.length <= CHUNK_RENDER_BYTES) {
+        await yieldToMain();
+        if (isStale()) return;
+        prevEl.innerHTML = raw;
+        prevEl.setAttribute('data-lazy-preview', '0');
+        prevEl.classList.add('theory-content');
+        prevEl.setAttribute('data-theory', 'true');
+        await yieldToMain();
+        if (isStale()) return;
+        if (typeof mergeAdminSdmBooks === 'function') mergeAdminSdmBooks(prevEl);
+        await yieldToMain();
+        if (isStale()) return;
+        if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+          window.CSTTS.mountContainer(prevEl);
+        }
+        return;
+      }
+
+      // Large HTML (> 60 KB): chunked async DOM insertion to keep the main thread responsive
+      var sizeLabel = formatBytes(raw.length);
+      prevEl.innerHTML = '<div class="chunk-progress"><span class="spinner"></span><span>Rendering large chapter (' + escHTML(sizeLabel) + ')...</span></div>';
+      await yieldToMain();
+      if (isStale()) return;
+
+      var scratch = document.createElement('div');
+      scratch.innerHTML = raw;
+
+      var sdmBooks = scratch.querySelectorAll ? Array.prototype.slice.call(scratch.querySelectorAll('.sdm-book')) : [];
+      if (sdmBooks.length) {
+        // Merge duplicate .sdm-book shells before attaching pages in chunks
+        if (sdmBooks.length > 1 && typeof mergeAdminSdmBooks === 'function') {
+          mergeAdminSdmBooks(scratch);
+        }
+        var book = scratch.querySelector('.sdm-book');
+        var pages = book ? Array.prototype.slice.call(book.querySelectorAll('.sdm-page')) : [];
+        if (book && pages.length > 4) {
+          var pageHost = (pages[pages.length - 1] && pages[pages.length - 1].parentNode) ? pages[pages.length - 1].parentNode : book;
+          var placeholders = [];
+          pages.forEach(function(pg) {
+            if (pg.parentNode) pg.parentNode.removeChild(pg);
+            placeholders.push(pg);
+          });
+          prevEl.innerHTML = '';
+          var progBar = document.createElement('div');
+          progBar.className = 'chunk-progress';
+          progBar.textContent = '⏳ Rendering topics 0 / ' + placeholders.length + ' (' + sizeLabel + ')...';
+          prevEl.appendChild(progBar);
+          prevEl.appendChild(book);
+
+          var pageBatch = 4;
+          for (var pi = 0; pi < placeholders.length; pi += pageBatch) {
+            if (isStale()) return;
+            var frag = document.createDocumentFragment();
+            var endP = Math.min(placeholders.length, pi + pageBatch);
+            for (var pj = pi; pj < endP; pj++) frag.appendChild(placeholders[pj]);
+            pageHost.appendChild(frag);
+            progBar.textContent = '⏳ Rendering topics ' + endP + ' / ' + placeholders.length + ' (' + sizeLabel + ')...';
+            await yieldToMain();
+          }
+          if (progBar.parentNode) progBar.parentNode.removeChild(progBar);
+          if (isStale()) return;
+          prevEl.setAttribute('data-lazy-preview', '0');
+          prevEl.classList.add('theory-content');
+          prevEl.setAttribute('data-theory', 'true');
+          if (typeof mergeAdminSdmBooks === 'function') mergeAdminSdmBooks(prevEl);
+          await yieldToMain();
+          if (isStale()) return;
+          if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+            window.CSTTS.mountContainer(prevEl);
+          }
+          return;
+        }
+      }
+
+      // Generic large HTML chunking by top-level child nodes
+      var topNodes = [];
+      while (scratch.firstChild) {
+        topNodes.push(scratch.firstChild);
+        scratch.removeChild(scratch.firstChild);
+      }
+      prevEl.innerHTML = '';
+      var genBar = document.createElement('div');
+      genBar.className = 'chunk-progress';
+      genBar.textContent = '⏳ Rendering 0 / ' + topNodes.length + ' sections (' + sizeLabel + ')...';
+      prevEl.appendChild(genBar);
+
+      var nodeBatch = 25;
+      for (var ni = 0; ni < topNodes.length; ni += nodeBatch) {
+        if (isStale()) return;
+        var nFrag = document.createDocumentFragment();
+        var endN = Math.min(topNodes.length, ni + nodeBatch);
+        for (var nj = ni; nj < endN; nj++) nFrag.appendChild(topNodes[nj]);
+        prevEl.appendChild(nFrag);
+        genBar.textContent = '⏳ Rendering ' + endN + ' / ' + topNodes.length + ' sections (' + sizeLabel + ')...';
+        await yieldToMain();
+      }
+      if (genBar.parentNode) genBar.parentNode.removeChild(genBar);
+      if (isStale()) return;
+      prevEl.setAttribute('data-lazy-preview', '0');
+      prevEl.classList.add('theory-content');
+      prevEl.setAttribute('data-theory', 'true');
+      if (typeof mergeAdminSdmBooks === 'function') mergeAdminSdmBooks(prevEl);
+      await yieldToMain();
+      if (isStale()) return;
+      if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+        window.CSTTS.mountContainer(prevEl);
+      }
+    }
 
     // ============ LIVE CLASSROOM (REALTIME ADMIN -> STUDENT SYNC) ============
     var APPSC_LIVE_CHANNEL = 'appsc-live-classroom';
@@ -1162,12 +1540,25 @@
       var rateVal = (rateEl && rateEl.value) ? parseFloat(rateEl.value) : 1.0;
       var pIdx = (typeof startParagraphIndex === 'number' && startParagraphIndex >= 0) ? startParagraphIndex : 0;
 
-      // Expand preview container so data-theory="true" TTS spotlight is visible
+      // Expand preview container and lazily hydrate chapter HTML on demand
       var prevId = 'th_prev_' + String(key).replace(/[^a-zA-Z0-9_-]/g, '_');
       var prevEl = document.getElementById(prevId);
       if (prevEl && !prevEl.classList.contains('show')) {
         prevEl.classList.add('show');
         prevEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      if (!item._contentLoaded || typeof item.content !== 'string') {
+        if (prevEl) prevEl.innerHTML = '<div class="lazy-loading-box"><span class="spinner"></span><span>Loading chapter HTML for live broadcast...</span></div>';
+        try {
+          await hydrateTheoryContent(key);
+        } catch (err) {
+          toast('Failed to load chapter HTML: ' + (err && err.message ? err.message : err), 'error');
+          if (prevEl) prevEl.innerHTML = '<p style="color:#ef4444;">⚠️ Failed to load chapter HTML.</p>';
+          return;
+        }
+      }
+      if (prevEl && prevEl.getAttribute('data-lazy-preview') === '1') {
+        await renderTheoryPreviewChunked(prevEl, key, item.content || '');
       }
       var topicIdx = (typeof startTopicIdx === 'number' && startTopicIdx >= 0)
         ? Math.floor(startTopicIdx)
@@ -1406,6 +1797,8 @@
         return;
       }
 
+      var nowIso = new Date().toISOString();
+      var estTopics = estimateTopicCount(content);
       var item = {
         title: title,
         group: group,
@@ -1414,10 +1807,22 @@
         subSubject: chapter,
         topic: title,
         content: content,
+        contentBytes: content.length,
+        topicCount: estTopics,
+        updatedAt: nowIso,
+        _contentLoaded: true,
         order: Date.now()
       };
       var finalKey = 'appsc_' + Date.now();
       allData.theory[finalKey] = item;
+      allData.syllabus = allData.theory;
+      theoryContentCache[finalKey] = {
+        content: content,
+        bytes: content.length,
+        topicCount: estTopics,
+        updatedAt: nowIso,
+        loadedAt: Date.now()
+      };
       await saveDB('appscSyllabus/' + finalKey, item);
       toast('✅ Theory chapter saved!', 'success');
       window.refreshUI();
@@ -1458,9 +1863,50 @@
       var el = document.getElementById(id);
       if (!el) return;
       var showing = el.classList.toggle('show');
-      if (showing && typeof mergeAdminSdmBooks === 'function') {
+      var chapterKey = el.getAttribute && el.getAttribute('data-chapter-key');
+      if (!showing) {
+        if (chapterKey) {
+          el._renderToken = (el._renderToken || 0) + 1;
+        }
+        return;
+      }
+      if (chapterKey && el.getAttribute('data-lazy-preview') === '1') {
+        var myGen = activeTheoryRenderGen;
+        var myToken = (el._renderToken = (el._renderToken || 0) + 1);
+        el.innerHTML = '<div class="lazy-loading-box"><span class="spinner"></span><span>Loading chapter content...</span></div>';
+        hydrateTheoryContent(chapterKey).then(function(html) {
+          if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return;
+          renderTheoryPreviewChunked(el, chapterKey, html);
+        }).catch(function(err) {
+          if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return;
+          console.error('[Theory Lazy Load] Failed:', chapterKey, err);
+          var jsK = String(chapterKey).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          el.innerHTML = '<div class="lazy-loading-box" style="color:#f87171;"><span>⚠️ Failed to load chapter content.</span><button class="btn btn-blue btn-xs" onclick="window.retryLazyPreview(\'' + escHTML(id) + '\',\'' + jsK + '\')">🔄 Retry</button></div>';
+        });
+        return;
+      }
+      if (typeof mergeAdminSdmBooks === 'function') {
         mergeAdminSdmBooks(el);
       }
+    }
+
+    window.retryLazyPreview = function(id, key) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.setAttribute('data-lazy-preview', '1');
+      if (!el.classList.contains('show')) el.classList.add('show');
+      var myGen = activeTheoryRenderGen;
+      var myToken = (el._renderToken = (el._renderToken || 0) + 1);
+      el.innerHTML = '<div class="lazy-loading-box"><span class="spinner"></span><span>Retrying chapter load...</span></div>';
+      hydrateTheoryContent(key, { force: true }).then(function(html) {
+        if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return;
+        renderTheoryPreviewChunked(el, key, html);
+      }).catch(function(err) {
+        if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return;
+        console.error('[Theory Lazy Load] Retry failed:', key, err);
+        var jsK = String(key).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        el.innerHTML = '<div class="lazy-loading-box" style="color:#f87171;"><span>⚠️ Still unable to load chapter.</span><button class="btn btn-blue btn-xs" onclick="window.retryLazyPreview(\'' + escHTML(id) + '\',\'' + jsK + '\')">🔄 Retry</button></div>';
+      });
     }
 
     window.attemptLogin = function() {
@@ -1484,6 +1930,8 @@
     }
 
     window.switchTab = function(tab, ev) {
+      activeTheoryRenderGen++;
+      activeEditToken++;
       currentTab = (tab === 'syllabus') ? 'theory' : tab;
       csvRows = []; selectedItems = {};
       currentFilters = { subject: 'ALL', subSubject: 'ALL', sort: 'manual' };
@@ -1494,6 +1942,8 @@
     }
 
     window.selectAdminSubject = function(subj) {
+      activeTheoryRenderGen++;
+      activeEditToken++;
       currentFilters.subject = subj;
       currentFilters.subSubject = 'ALL';
       selectedItems = {};
@@ -1555,6 +2005,7 @@
       var ac = document.getElementById('admin-content'), data = allData[dk] || {}, keys = Object.keys(data), isQuiz = (dk === 'quiz'), isEssay = (dk === 'essay'), isTheory = (dk === 'theory' || dk === 'syllabus'), h = '';
 
       if (isTheory) {
+        activeTheoryRenderGen++;
         var curLiveLang = (liveActiveChapter && liveActiveChapter.lang) ? liveActiveChapter.lang : ((window.CSTTS && window.CSTTS.getState) ? window.CSTTS.getState().lang : 'en-IN');
         var curLiveRate = (liveActiveChapter && liveActiveChapter.rate) ? liveActiveChapter.rate : ((window.CSTTS && window.CSTTS.getState) ? window.CSTTS.getState().rate : 1.0);
         h += '<div class="live-classroom-bar notranslate" translate="no">'
@@ -1664,17 +2115,40 @@
           var topicsObj = groupedTree[subjName];
           var topicNames = Object.keys(topicsObj).sort();
           var subjTotalGroups = 0, subjTotalQs = 0;
+          var subjKnownBytes = 0, subjUnknownCount = 0, subjHeavyCount = 0, subjTotalTopics = 0;
           topicNames.forEach(function(tName) {
             subjTotalGroups += topicsObj[tName].length;
-            topicsObj[tName].forEach(function(k) { subjTotalQs += (Number(data[k].count) || 1); });
+            topicsObj[tName].forEach(function(k) {
+              var it = data[k] || {};
+              subjTotalQs += (Number(it.count) || 1);
+              if (isTheory) {
+                var bytes = (typeof it.contentBytes === 'number') ? it.contentBytes : (theoryContentCache[k] ? theoryContentCache[k].bytes : null);
+                if (typeof bytes === 'number') {
+                  subjKnownBytes += bytes;
+                  if (bytes >= HEAVY_CHAPTER_BYTES) subjHeavyCount++;
+                } else {
+                  subjUnknownCount++;
+                }
+                if (typeof it.topicCount === 'number' && it.topicCount > 0) subjTotalTopics += it.topicCount;
+              }
+            });
           });
 
           var subjDomId = 'adm_subj_' + sIdx;
           var openSubjByDefault = (currentFilters.subject !== 'ALL' || subjList.length === 1);
+          var subjIsLarge = isTheory && (subjTotalGroups >= LARGE_GROUP_CHAPTERS || subjKnownBytes >= LARGE_GROUP_BYTES || subjHeavyCount > 0);
+          var subjSizeText = '';
+          if (isTheory && subjKnownBytes > 0) {
+            subjSizeText = ' | ' + formatBytes(subjKnownBytes) + (subjUnknownCount > 0 ? '+' : '');
+          }
 
           h += '<div class="subj-header-bar" style="background:' + th.grad + ';" onclick="window.togCollapse(\'' + subjDomId + '\')">';
-          h += '<span>📚 ' + sanitizeHTML(subjName) + '</span>';
-          h += '<span class="badge-pill"><b>' + topicNames.length + '</b> Topics | <b>' + subjTotalGroups + '</b> Groups' + (isQuiz ? ' (' + subjTotalQs + ' Qs)' : '') + ' ▼</span>';
+          h += '<span style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;">📚 ' + sanitizeHTML(subjName);
+          if (subjIsLarge) {
+            h += '<span class="theory-group-warn" title="Large subject group: HTML is fetched and chunk-rendered only when a chapter is expanded or edited">⚠️ Large group — lazy preview</span>';
+          }
+          h += '</span>';
+          h += '<span class="badge-pill"><b>' + topicNames.length + '</b> Topics | <b>' + subjTotalGroups + '</b> ' + (isTheory ? 'Chapters' : 'Groups') + (isTheory && subjTotalTopics > 0 ? ' | <b>' + subjTotalTopics + '</b> sub-topics' : '') + subjSizeText + (isQuiz ? ' (' + subjTotalQs + ' Qs)' : '') + ' ▼</span>';
           h += '</div>';
 
           h += '<div id="' + subjDomId + '" class="subj-body-wrap ' + (openSubjByDefault ? 'show' : '') + '">';
@@ -1683,13 +2157,34 @@
             var topicDomId = subjDomId + '_tp_' + tIdx;
             var barGrad = (tIdx % 2 === 0) ? th.lightGrad : th.darkGrad;
             var groupKeys = topicsObj[tName];
-            var topicQs = 0;
-            groupKeys.forEach(function(k) { topicQs += (Number(data[k].count) || 1); });
-            var openTopicByDefault = (currentFilters.subSubject !== 'ALL' || topicNames.length === 1);
+            var topicQs = 0, topicKnownBytes = 0, topicUnknownCount = 0, topicHeavyCount = 0;
+            groupKeys.forEach(function(k) {
+              var it = data[k] || {};
+              topicQs += (Number(it.count) || 1);
+              if (isTheory) {
+                var bytes = (typeof it.contentBytes === 'number') ? it.contentBytes : (theoryContentCache[k] ? theoryContentCache[k].bytes : null);
+                if (typeof bytes === 'number') {
+                  topicKnownBytes += bytes;
+                  if (bytes >= HEAVY_CHAPTER_BYTES) topicHeavyCount++;
+                } else {
+                  topicUnknownCount++;
+                }
+              }
+            });
+            var topicIsLarge = isTheory && (groupKeys.length >= LARGE_GROUP_CHAPTERS || topicKnownBytes >= LARGE_GROUP_BYTES || topicHeavyCount > 0);
+            var topicSizeText = '';
+            if (isTheory && topicKnownBytes > 0) {
+              topicSizeText = ' | ' + formatBytes(topicKnownBytes) + (topicUnknownCount > 0 ? '+' : '');
+            }
+            var openTopicByDefault = (currentFilters.subSubject !== 'ALL') || (topicNames.length === 1 && (!isTheory || (topicNames.length <= 6 && subjTotalGroups < 15)));
 
             h += '<div class="topic-drop-bar" style="background:' + barGrad + ';" onclick="window.togCollapse(\'' + topicDomId + '\')">';
-            h += '<span>📂 ' + sanitizeHTML(tName) + '</span>';
-            h += '<span class="badge-pill"><b>' + groupKeys.length + '</b> Sub-Topic(s)' + (isQuiz ? ' | 📝 <b>' + topicQs + '</b> Qs' : '') + ' [+]</span>';
+            h += '<span style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;">📂 ' + sanitizeHTML(tName);
+            if (topicIsLarge) {
+              h += '<span class="theory-group-warn" title="Large group: HTML stays unloaded until expanded">⚠️ Large group</span>';
+            }
+            h += '</span>';
+            h += '<span class="badge-pill"><b>' + groupKeys.length + '</b> ' + (isTheory ? 'Chapter(s)' : 'Sub-Topic(s)') + topicSizeText + (isQuiz ? ' | 📝 <b>' + topicQs + '</b> Qs' : '') + ' [+]</span>';
             h += '</div>';
 
             h += '<div id="' + topicDomId + '" class="topic-drop-body ' + (openTopicByDefault ? 'show' : '') + '">';
@@ -1714,15 +2209,31 @@
                 h += '<button class="btn btn-red btn-xs" onclick="window.deleteSingle(\'' + jsK + '\')">🗑</button>';
                 h += '</div></div>';
               } else {
+                var safeId = String(k).replace(/[^a-zA-Z0-9_-]/g, '_');
                 h += '<div class="list-item ' + selClass + '" data-key="' + safeK + '">';
                 h += '<input type="checkbox" class="item-check" ' + checked + ' onchange="window.toggleSelect(\'' + jsK + '\',this.checked)" onclick="event.stopPropagation()">';
                 h += '<div class="item-info"><strong>' + (isEssay ? '✍️ ' : '📖 ') + sanitizeHTML(item.title || 'Untitled') + '</strong>';
                 if (item.group) h += '<span class="tag tag-green" style="margin-left:8px;">' + sanitizeHTML(item.group) + '</span>';
                 if (item.stage) h += '<span class="tag tag-orange" style="margin-left:4px;">' + sanitizeHTML(item.stage) + '</span>';
                 h += '<span class="tag tag-blue" style="margin-left:4px;">' + sanitizeHTML(subjName) + '</span>';
+                if (isTheory) {
+                  var rowTopics = (typeof item.topicCount === 'number' && item.topicCount > 0) ? item.topicCount : (theoryContentCache[k] && theoryContentCache[k].topicCount > 0 ? theoryContentCache[k].topicCount : 0);
+                  var rowBytes = (typeof item.contentBytes === 'number') ? item.contentBytes : (theoryContentCache[k] ? theoryContentCache[k].bytes : null);
+                  var rowDate = formatShortDate(item.updatedAt || (theoryContentCache[k] && theoryContentCache[k].updatedAt));
+                  h += '<span id="th_topics_' + safeId + '" class="meta-pill" style="' + (rowTopics > 0 ? 'display:inline-flex;' : 'display:none;') + '">' + (rowTopics > 0 ? ('📑 ' + rowTopics + ' topic' + (rowTopics === 1 ? '' : 's')) : '') + '</span>';
+                  if (rowDate) {
+                    h += '<span class="meta-pill" title="Last updated">🕒 ' + escHTML(rowDate) + '</span>';
+                  }
+                  if (typeof rowBytes === 'number') {
+                    var rowHeavy = rowBytes >= HEAVY_CHAPTER_BYTES;
+                    h += '<span id="th_size_' + safeId + '" class="size-badge' + (rowHeavy ? ' warn' : '') + '" title="' + (rowHeavy ? 'Large chapter HTML (chunked lazy render)' : 'Chapter HTML size') + '">' + (rowHeavy ? '⚠️ ' : '📦 ') + formatBytes(rowBytes) + '</span>';
+                  } else {
+                    h += '<span id="th_size_' + safeId + '" class="size-badge" title="HTML payload loads on demand when Preview, Edit, or Live Play is clicked">⚡ On demand</span>';
+                  }
+                }
                 h += '</div><div style="display:flex;gap:6px;flex-wrap:wrap;">';
                 if (isTheory) {
-                  var prevId = 'th_prev_' + String(k).replace(/[^a-zA-Z0-9_-]/g, '_');
+                  var prevId = 'th_prev_' + safeId;
                   h += '<button class="btn btn-teal btn-xs" onclick="window.togCollapse(\'' + prevId + '\')">👁 Preview</button>';
                   h += '<button class="btn btn-green btn-xs" onclick="window.livePlayChapter(\'' + jsK + '\')">📡 Live Play</button>';
                 }
@@ -1730,8 +2241,8 @@
                 h += '<button class="btn btn-red btn-xs" onclick="window.deleteSingle(\'' + jsK + '\')">🗑</button>';
                 h += '</div></div>';
                 if (isTheory) {
-                  var prevDomId = 'th_prev_' + String(k).replace(/[^a-zA-Z0-9_-]/g, '_');
-                  h += '<div id="' + prevDomId + '" class="theory-preview theory-content" data-theory="true" data-chapter-id="' + escHTML(String(item.id || k)) + '" data-chapter-key="' + escHTML(String(k)) + '">' + (item.content || '<p style="color:var(--mut);">No content yet.</p>') + '</div>';
+                  var prevDomId = 'th_prev_' + safeId;
+                  h += '<div id="' + prevDomId + '" class="theory-preview" data-chapter-id="' + escHTML(String(item.id || k)) + '" data-chapter-key="' + escHTML(String(k)) + '" data-lazy-preview="1"></div>';
                 }
               }
             });
@@ -1744,11 +2255,6 @@
       }
       h += '</div>';
       ac.innerHTML = h;
-      if (typeof mergeAdminSdmBooks === 'function' && ac.querySelectorAll) {
-        ac.querySelectorAll('.theory-preview[data-theory="true"]').forEach(function(prevEl) {
-          mergeAdminSdmBooks(prevEl);
-        });
-      }
       window.setupFileDropZone();
       window.updateSelCount();
     }
@@ -1842,24 +2348,50 @@
       ef.scrollIntoView({ behavior: 'smooth' });
     }
 
-    window.editGenericItem = function(key) {
-      var item = allData[currentTab][key];
+    window.editGenericItem = async function(key) {
+      var item = allData[currentTab] && allData[currentTab][key];
       if (!item) return;
       var ef = document.getElementById('editForm');
       ef.style.display = 'block';
       var isEssay = (currentTab === 'essay');
+      var isTheory = (currentTab === 'theory' || currentTab === 'syllabus');
       var formTitle = isEssay ? '✏️ Edit Essay' : '✏️ Edit Theory Chapter';
       var jsK = key.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      var myEditToken = ++activeEditToken;
 
-      ef.innerHTML = '<div class="card"><h3>' + formTitle + '</h3>' +
+      if (isTheory && !item._contentLoaded) {
+        ef.innerHTML = '<div class="card"><h3>' + formTitle + '</h3><div class="lazy-loading-box"><span class="spinner"></span><span>Loading full HTML for <strong>' + sanitizeHTML(item.title || key) + '</strong>...</span></div><div style="margin-top:10px;"><button class="btn btn-dark btn-sm" onclick="document.getElementById(\'editForm\').style.display=\'none\'">❌ Cancel</button></div></div>';
+        ef.scrollIntoView({ behavior: 'smooth' });
+        try {
+          await hydrateTheoryContent(key);
+        } catch (err) {
+          if (myEditToken !== activeEditToken) return;
+          console.error('[Theory Edit Load] Failed:', key, err);
+          ef.innerHTML = '<div class="card"><h3>' + formTitle + '</h3><div class="lazy-loading-box" style="color:#f87171;"><span>⚠️ Failed to load chapter content for editing.</span></div><div style="margin-top:10px;"><button class="btn btn-blue btn-sm" onclick="window.editGenericItem(\'' + jsK + '\')">🔄 Retry</button> <button class="btn btn-dark btn-sm" onclick="document.getElementById(\'editForm\').style.display=\'none\'">❌ Cancel</button></div></div>';
+          return;
+        }
+        if (myEditToken !== activeEditToken) return;
+      }
+
+      var contentStr = item.content || '';
+      var sizeNote = '';
+      if (isTheory) {
+        var bytes = contentStr.length;
+        var isHeavy = bytes >= HEAVY_CHAPTER_BYTES;
+        sizeNote = ' <span class="size-badge' + (isHeavy ? ' warn' : '') + '">' + (isHeavy ? '⚠️ Large HTML: ' : '📦 ') + formatBytes(bytes) + '</span>';
+      }
+
+      ef.innerHTML = '<div class="card"><h3>' + formTitle + sizeNote + '</h3>' +
         '<div class="form-group"><label>Group</label><select id="ef-group" class="form-inp">' + APPSC_GROUPS.map(function(g) { return '<option ' + (item.group === g ? 'selected' : '') + '>' + g + '</option>'; }).join('') + '</select></div>' +
         '<div class="form-group"><label>Stage</label><select id="ef-stage" class="form-inp">' + APPSC_STAGES.map(function(s) { return '<option ' + (item.stage === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
         '<div class="form-group"><label>Subject</label><select id="ef-subject" class="form-inp">' + APPSC_SUBJECTS.map(function(s) { return '<option ' + (item.subject === s ? 'selected' : '') + '>' + s + '</option>'; }).join('') + '</select></div>' +
         '<div class="form-group"><label>Chapter / Sub-Topic</label><input id="ef-subsubject" class="form-inp" value="' + escHTML(item.subSubject || '') + '" placeholder="e.g. Ancient, Fundamental Rights..."></div>' +
         '<div class="form-group"><label>Title *</label><input id="ef-title" class="form-inp" value="' + escHTML(item.title || '') + '"></div>' +
-        '<div class="form-group"><label>Content</label><textarea id="ef-content" class="form-inp" style="min-height:200px;">' + escHTML(item.content || '') + '</textarea></div>' +
+        '<div class="form-group"><label>Content' + (isTheory ? ' (HTML)' : '') + '</label><textarea id="ef-content" class="form-inp" style="min-height:200px;"></textarea></div>' +
         '<button class="btn btn-green btn-sm" onclick="window.saveSyllabusOrEssay(\'' + jsK + '\')">💾 Update</button> ' +
         '<button class="btn btn-dark btn-sm" onclick="document.getElementById(\'editForm\').style.display=\'none\'">❌ Cancel</button></div>';
+      var contentArea = document.getElementById('ef-content');
+      if (contentArea) contentArea.value = contentStr;
       ef.scrollIntoView({ behavior: 'smooth' });
     }
 
@@ -1870,15 +2402,39 @@
       var subSubjectEl = document.getElementById('ef-subsubject');
       var subSubject = (subSubjectEl && subSubjectEl.value.trim()) ? subSubjectEl.value.trim() : subject;
       var title = document.getElementById('ef-title').value;
-      var content = document.getElementById('ef-content').value;
+      var content = document.getElementById('ef-content').value || '';
 
       if (!title || !group || !stage) { toast('Title, Group & Stage are required', 'error'); return; }
 
-      var item = { title: title, group: group, stage: stage, subject: subject, subSubject: subSubject, topic: title, content: content, order: Date.now() };
+      var nowIso = new Date().toISOString();
+      var estTopics = estimateTopicCount(content);
+      var item = {
+        title: title,
+        group: group,
+        stage: stage,
+        subject: subject,
+        subSubject: subSubject,
+        topic: title,
+        content: content,
+        contentBytes: content.length,
+        topicCount: estTopics,
+        updatedAt: nowIso,
+        _contentLoaded: true,
+        order: Date.now()
+      };
       var fbPath = currentTab === 'essay' ? 'appscEssay' : 'appscSyllabus';
       var finalKey = editingKey ? editingKey : "appsc_" + Date.now();
       allData[currentTab][finalKey] = item;
-      if (currentTab === 'theory') allData.syllabus = allData.theory;
+      if (currentTab === 'theory' || currentTab === 'syllabus') {
+        allData.syllabus = allData.theory;
+        theoryContentCache[finalKey] = {
+          content: content,
+          bytes: content.length,
+          topicCount: estTopics,
+          updatedAt: nowIso,
+          loadedAt: Date.now()
+        };
+      }
 
       await saveDB(fbPath + '/' + finalKey, item);
       toast(editingKey ? 'Updated!' : 'Added!', 'success');
@@ -2293,15 +2849,27 @@
       else { st.innerHTML='<span style="color:#22c55e;">✅ Done! Uploaded to '+done+' groups.</span>'; toast('Upload Complete!','success'); setTimeout(function(){window.clearCSVData();window.refreshUI()}, 1500); }
     }
 
-    window.downloadData = function(dk) {
+    window.downloadData = async function(dk) {
       var data = allData[dk] || {}, ks = Object.keys(selectedItems).length > 0 ? Object.keys(selectedItems) : Object.keys(data), ed = {};
-      for (var i = 0; i < ks.length; i++) { ed[ks[i]] = data[ks[i]]; }
+      var isTheory = (dk === 'theory' || dk === 'syllabus');
+      if (isTheory && ks.length > 0) {
+        toast('Preparing JSON export (' + ks.length + ' chapters)...', 'info');
+      }
+      for (var i = 0; i < ks.length; i++) {
+        var k = ks[i];
+        var it = data[k];
+        if (!it) continue;
+        if (isTheory && !it._contentLoaded) {
+          try { await hydrateTheoryContent(k); } catch (err) { console.warn('Export hydrate skipped:', k, err); }
+        }
+        ed[k] = data[k];
+      }
       var blob = new Blob([JSON.stringify(ed, null, 2)], { type: 'application/json' }), url = URL.createObjectURL(blob), a = document.createElement('a');
       a.href = url; a.download = 'appsc_' + dk + '_data.json'; a.click(); URL.revokeObjectURL(url); toast('Downloaded JSON!', 'success');
     }
 
     window.downloadCSV = async function(dk) {
-      var data = allData[dk] || {}, ks = Object.keys(selectedItems).length > 0 ? Object.keys(selectedItems) : Object.keys(data), isQuiz = (dk == 'quiz'), csv = '';
+      var data = allData[dk] || {}, ks = Object.keys(selectedItems).length > 0 ? Object.keys(selectedItems) : Object.keys(data), isQuiz = (dk == 'quiz'), isTheory = (dk === 'theory' || dk === 'syllabus'), csv = '';
       if (isQuiz) {
         toast('Preparing CSV export...', 'info');
         csv = 'Group,Stage,Subject,Topic,Question,Option A,Option B,Option C,Option D,Correct,Explanation\n';
@@ -2314,9 +2882,17 @@
           }
         }
       } else {
+        if (isTheory && ks.length > 0) {
+          toast('Preparing CSV export (' + ks.length + ' chapters)...', 'info');
+        }
         csv = 'Group,Stage,Subject,Title,Content\n';
         for (var m = 0; m < ks.length; m++) {
-          var it = data[ks[m]];
+          var mk = ks[m];
+          var it = data[mk];
+          if (!it) continue;
+          if (isTheory && !it._contentLoaded) {
+            try { await hydrateTheoryContent(mk); } catch (err) { console.warn('CSV hydrate skipped:', mk, err); }
+          }
           csv += '"' + escCSV(it.group || '') + '","' + escCSV(it.stage || '') + '","' + escCSV(it.subject || '') + '","' + escCSV(it.title || '') + '","' + escCSV((it.content || '').replace(/<[^>]*>/g, '').substring(0, 300)) + '"\n';
         }
       }
