@@ -2587,6 +2587,21 @@
     if (!el || isInsideSdmAnswer(el)) return '';
     if (typeof el.cloneNode === 'function') {
       var clone = el.cloneNode(true);
+      // Skip explanation panels that are closed (display:none).
+      // A detached clone has no layout, so check visibility on the
+      // original element and remove the matching nodes from the clone.
+      // Open panels stay and are read along with the point.
+      if (el.querySelectorAll && clone.querySelectorAll) {
+        var origPanels = el.querySelectorAll('.journey-panel');
+        var clonePanels = clone.querySelectorAll('.journey-panel');
+        for (var pi = 0; pi < origPanels.length && pi < clonePanels.length; pi++) {
+          var panelStyle = null;
+          try { panelStyle = window.getComputedStyle(origPanels[pi]); } catch (e) {}
+          if (!panelStyle || panelStyle.display === 'none' || panelStyle.visibility === 'hidden') {
+            clonePanels[pi].remove();
+          }
+        }
+      }
       if (clone.querySelectorAll) {
         clone.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-a, .sdm-a-hidden, [hidden], [data-sdm-answer-hidden="1"], .sdm-reveal-btn, .sdm-countdown, .sdm-pager, button, script, style').forEach(function (node) {
           node.remove();
