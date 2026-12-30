@@ -703,10 +703,85 @@
       return {
         id: row.id,
         content: html,
+        imageUrls: Array.isArray(meta.imageUrls) ? meta.imageUrls : [],
         updatedAt: row.updated_at || meta.updatedAt || null,
         topicCount: (typeof meta.topicCount === 'number' && meta.topicCount >= 0) ? meta.topicCount : null,
         contentBytes: (typeof meta.contentBytes === 'number' && meta.contentBytes >= 0) ? meta.contentBytes : html.length
       };
+    },
+    // Lightweight quiz_sets metadata-only query (avoids select('*') and full metadata blobs)
+    getQuizSetMeta: async function (c) {
+      var db = await ready;
+      var baseCols = ['id', 'quiz_key', 'legacy_key', 'title', 'group_name', 'stage', 'subject', 'sub_subject', 'topic', 'sub_topic', 'order_index', 'question_count', 'count'];
+      var jsonCols = [
+        'meta_count:metadata->count',
+        'meta_group:metadata->group',
+        'meta_stage:metadata->stage',
+        'meta_subject:metadata->subject',
+        'meta_sub_subject:metadata->subSubject',
+        'meta_topic:metadata->topic',
+        'meta_sub_topic:metadata->subTopic',
+        'meta_order:metadata->order'
+      ];
+      var includeJsonProj = !invalidColsCache.quiz_sets.__no_json_proj && !invalidColsCache.quiz_sets.metadata;
+      var out = [];
+      for (var attempt = 0; attempt < 10; attempt++) {
+        var cols = baseCols.filter(function (col) { return !invalidColsCache.quiz_sets[col]; });
+        if (includeJsonProj) cols = cols.concat(jsonCols);
+        if (!cols.length) throw Error('No valid metadata columns for quiz_sets');
+        var q = db.from('quiz_sets').select(cols.join(','));
+        if (c) q = q.eq('course', c);
+        if (!invalidColsCache.quiz_sets.order_index) q = q.order('order_index', { ascending: true });
+        var res = await q.limit(1000);
+        if (res && res.error) {
+          var msg = String(res.error.message || res.error.details || '');
+          // If PostgREST rejects aliased JSON arrow projections or metadata column is missing, fall back to flat cols
+          if (includeJsonProj && /metadata|meta_|->|syntax|parse|unexpected/i.test(msg)) {
+            if (/column\s+(?:quiz_sets\.)?["']?metadata["']?\s+does not exist/i.test(msg) || /Could not find the ['"]?metadata['"]? column/i.test(msg)) {
+              invalidColsCache.quiz_sets.metadata = true;
+            } else {
+              invalidColsCache.quiz_sets.__no_json_proj = true;
+            }
+            includeJsonProj = false;
+            continue;
+          }
+          var m = msg.match(/column\s+(?:quiz_sets\.)?["']?([a-z0-9_]+)["']?\s+does not exist/i)
+            || msg.match(/Could not find the ['"]?([a-z0-9_]+)['"]? column/i);
+          if (m && m[1] && baseCols.indexOf(m[1]) !== -1) {
+            invalidColsCache.quiz_sets[m[1]] = true;
+            continue;
+          }
+          if (/order_index/i.test(msg)) {
+            invalidColsCache.quiz_sets.order_index = true;
+            continue;
+          }
+          throw res.error;
+        }
+        out = (res && res.data) || [];
+        break;
+      }
+      return out.map(function (r) {
+        var meta = (r && r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+        var rawCount = (r.question_count !== undefined && r.question_count !== null) ? r.question_count
+          : ((r.count !== undefined && r.count !== null) ? r.count
+            : ((r.meta_count !== undefined && r.meta_count !== null) ? r.meta_count : meta.count));
+        var rawOrder = (r.order_index !== undefined && r.order_index !== null) ? r.order_index
+          : ((r.meta_order !== undefined && r.meta_order !== null) ? r.meta_order : meta.order);
+        return {
+          id: r.id,
+          quiz_key: r.quiz_key,
+          legacy_key: r.legacy_key,
+          title: r.title,
+          group_name: r.group_name || r.meta_group || meta.group || '',
+          stage: r.stage || r.meta_stage || meta.stage || '',
+          subject: r.subject || r.meta_subject || meta.subject || '',
+          sub_subject: r.sub_subject || r.meta_sub_subject || meta.subSubject || '',
+          topic: r.topic || r.meta_topic || meta.topic || r.title || '',
+          sub_topic: r.sub_topic || r.meta_sub_topic || meta.subTopic || '',
+          order_index: Number(rawOrder) || 0,
+          count: Number(rawCount) || 20
+        };
+      });
     },
     getQuizSets: async function (c) {
       return (await all('quiz_sets', c ? filt({ course: c }) : null)).map(decode);

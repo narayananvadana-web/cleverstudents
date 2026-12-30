@@ -282,6 +282,51 @@
     .theory-translated-fallback {
       border: 1px solid rgba(16, 185, 129, 0.35);
     }
+    .ch-meta-wrap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-left: 8px; }
+    .meta-pill, .size-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: rgba(15, 23, 42, 0.35);
+      color: #e2e8f0;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      white-space: nowrap;
+    }
+    .size-badge.warn {
+      background: rgba(245, 158, 11, 0.25);
+      color: #fef3c7;
+      border-color: rgba(245, 158, 11, 0.7);
+    }
+    body.light-mode .meta-pill, body.light-mode .size-badge {
+      background: rgba(255, 255, 255, 0.75);
+      color: #0f172a;
+      border-color: rgba(15, 23, 42, 0.2);
+    }
+    body.light-mode .size-badge.warn {
+      background: #fef3c7;
+      color: #92400e;
+      border-color: #f59e0b;
+    }
+    .lazy-loading-box, .chunk-progress {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      background: rgba(30, 41, 59, 0.6);
+      color: #cbd5e1;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin: 6px 0;
+    }
+    body.light-mode .lazy-loading-box, body.light-mode .chunk-progress {
+      background: #f1f5f9;
+      color: #334155;
+    }
   </style>
   <link rel="stylesheet" href="/css/cs-tts.css">
   <script src="/js/cs-tts.js" defer></script>
@@ -465,34 +510,268 @@
       return 'History';
     }
 
-    // ==================== 0.2-SECOND DIRECT SUPABASE LOADER ====================
-    async function fastLoadAllAPPSCData() {
-      var db = await window.supabaseReady;
-      var [matRes, quizRes] = await Promise.all([
-        db.from('study_materials').select('*').eq('course', 'appsc').limit(1000),
-        db.from('quiz_sets').select('*').eq('course', 'appsc').limit(1000)
-      ]);
+    // ==================== LAZY THEORY PAYLOAD CACHE & CHUNKED RENDERING ====================
+    var SYL_META_MAP = {};          // domId -> { key, id, item, type }
+    var theoryContentCache = {};    // key -> { content, imageUrls, bytes, topicCount, updatedAt, loadedAt }
+    var theoryLoadPromises = {};    // key -> Promise<{ content, imageUrls }>
+    var activeTheoryRenderGen = 0;  // bumped on subject/tab/filter switch to cancel stale renders
+    var lastUserBrowseAt = 0;       // tracks manual browsing so passive live sync doesn't yank view
+    var CHUNK_RENDER_BYTES = 60 * 1024;
+    var HEAVY_CHAPTER_BYTES = 150 * 1024;
 
-      var matRows = (matRes && matRes.data) || [];
-      var quizRows = (quizRes && quizRes.data) || [];
+    function yieldToMain() {
+      return new Promise(function(resolve) {
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(function() { setTimeout(resolve, 0); });
+        } else {
+          setTimeout(resolve, 0);
+        }
+      });
+    }
+
+    function formatBytes(bytes) {
+      if (typeof bytes !== 'number' || !isFinite(bytes) || bytes < 0) return '';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function estimateTopicCount(html) {
+      if (!html || typeof html !== 'string') return 0;
+      var sdmMatches = html.match(/class\s*=\s*["'][^"']*\bsdm-page\b/gi);
+      if (sdmMatches && sdmMatches.length) return sdmMatches.length;
+      var hMatches = html.match(/<h[12]\b[^>]*>/gi);
+      return (hMatches && hMatches.length) ? hMatches.length : 1;
+    }
+
+    function updateStudentRowMetaUI(domId, item) {
+      if (!domId || !item) return;
+      var sizeEl = document.getElementById('st_size_' + domId);
+      if (sizeEl && typeof item.contentBytes === 'number') {
+        var heavy = item.contentBytes >= HEAVY_CHAPTER_BYTES;
+        sizeEl.className = 'size-badge' + (heavy ? ' warn' : '');
+        sizeEl.textContent = (heavy ? '⚠️ ' : '📦 ') + formatBytes(item.contentBytes);
+      }
+      var topicEl = document.getElementById('st_topics_' + domId);
+      if (topicEl && typeof item.topicCount === 'number' && item.topicCount > 0) {
+        topicEl.textContent = '📑 ' + item.topicCount + ' topic' + (item.topicCount === 1 ? '' : 's');
+        topicEl.style.display = 'inline-flex';
+      }
+    }
+
+    function findStudentMaterialItem(keyOrId) {
+      var target = String(keyOrId || '').trim();
+      if (!target) return null;
+      if (DB.theory && DB.theory[target]) return { key: target, item: DB.theory[target], type: 'theory' };
+      if (DB.essay && DB.essay[target]) return { key: target, item: DB.essay[target], type: 'essay' };
+      var tKeys = Object.keys(DB.theory || {});
+      for (var i = 0; i < tKeys.length; i++) {
+        var ti = DB.theory[tKeys[i]];
+        if (ti && String(ti.id || '') === target) return { key: tKeys[i], item: ti, type: 'theory' };
+      }
+      var eKeys = Object.keys(DB.essay || {});
+      for (var j = 0; j < eKeys.length; j++) {
+        var ei = DB.essay[eKeys[j]];
+        if (ei && String(ei.id || '') === target) return { key: eKeys[j], item: ei, type: 'essay' };
+      }
+      return null;
+    }
+
+    async function hydrateStudentTheoryContent(keyOrId, opts) {
+      var options = opts || {};
+      var found = findStudentMaterialItem(keyOrId);
+      var key = found ? found.key : String(keyOrId || '').trim();
+      var item = found ? found.item : null;
+      if (!key) return '';
+
+      if (!options.force) {
+        var cached = theoryContentCache[key];
+        if (cached && typeof cached.content === 'string') {
+          if (item) {
+            item.content = cached.content;
+            item.imageUrls = cached.imageUrls || item.imageUrls || [];
+            item.contentBytes = cached.bytes;
+            item.topicCount = cached.topicCount;
+            if (cached.updatedAt) item.updatedAt = cached.updatedAt;
+            item._contentLoaded = true;
+          }
+          return cached.content;
+        }
+        if (item && item._contentLoaded && typeof item.content === 'string') {
+          return item.content;
+        }
+      }
+      if (theoryLoadPromises[key] && !options.force) {
+        return theoryLoadPromises[key];
+      }
+
+      var promise = (async function() {
+        var content = '';
+        var imageUrls = (item && Array.isArray(item.imageUrls)) ? item.imageUrls : [];
+        var updatedAt = (item && item.updatedAt) ? item.updatedAt : null;
+        var topicCount = (item && typeof item.topicCount === 'number' && item.topicCount > 0) ? item.topicCount : null;
+        var bytes = 0;
+        var targetId = (item && item.id) ? item.id : key;
+
+        if (window.supabaseData && typeof window.supabaseData.getCourseMaterialContent === 'function') {
+          var loaded = await window.supabaseData.getCourseMaterialContent(targetId, 'appsc');
+          if (loaded) {
+            content = loaded.content || '';
+            if (Array.isArray(loaded.imageUrls) && loaded.imageUrls.length) imageUrls = loaded.imageUrls;
+            updatedAt = loaded.updatedAt || updatedAt;
+            if (typeof loaded.topicCount === 'number' && loaded.topicCount > 0) topicCount = loaded.topicCount;
+            bytes = (typeof loaded.contentBytes === 'number') ? loaded.contentBytes : content.length;
+          }
+        } else {
+          var db = await window.supabaseReady;
+          var isUuidStr = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(targetId));
+          var res = isUuidStr
+            ? await db.from('study_materials').select('id,content_html,metadata').eq('id', targetId).maybeSingle()
+            : await db.from('study_materials').select('id,content_html,metadata').eq('course', 'appsc').eq('legacy_key', String(key)).maybeSingle();
+          var row = res && res.data;
+          if (row) {
+            var meta = row.metadata || {};
+            content = (typeof row.content_html === 'string' && row.content_html) ? row.content_html : (meta.content || '');
+            if (Array.isArray(meta.imageUrls) && meta.imageUrls.length) imageUrls = meta.imageUrls;
+            if (typeof meta.topicCount === 'number' && meta.topicCount > 0) topicCount = meta.topicCount;
+            bytes = content.length;
+          }
+        }
+
+        if (topicCount === null) topicCount = estimateTopicCount(content);
+        if (!bytes) bytes = content.length;
+
+        theoryContentCache[key] = {
+          content: content,
+          imageUrls: imageUrls,
+          bytes: bytes,
+          topicCount: topicCount,
+          updatedAt: updatedAt,
+          loadedAt: Date.now()
+        };
+        if (item) {
+          item.content = content;
+          item.imageUrls = imageUrls;
+          item.contentBytes = bytes;
+          item.topicCount = topicCount;
+          if (updatedAt) item.updatedAt = updatedAt;
+          item._contentLoaded = true;
+        }
+        return content;
+      })();
+
+      theoryLoadPromises[key] = promise;
+      try {
+        return await promise;
+      } finally {
+        if (theoryLoadPromises[key] === promise) delete theoryLoadPromises[key];
+      }
+    }
+
+    // ==================== 0.2-SECOND DIRECT SUPABASE LOADER (METADATA ONLY + CACHE) ====================
+    var APPSC_META_CACHE_TTL_MS = 3 * 60 * 1000;
+    var APPSC_MAT_META_KEY = 'cs_appsc_meta_mat_v1';
+    var APPSC_QUIZ_META_KEY = 'cs_appsc_meta_quiz_v1';
+
+    function readSessionMetaCache(storageKey) {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return null;
+        var raw = sessionStorage.getItem(storageKey);
+        if (!raw) return null;
+        var parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.rows) || typeof parsed.ts !== 'number') return null;
+        return parsed;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function writeSessionMetaCache(storageKey, rows) {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage || !Array.isArray(rows)) return;
+        sessionStorage.setItem(storageKey, JSON.stringify({ ts: Date.now(), rows: rows }));
+      } catch (e) {}
+    }
+
+    async function fetchQuizSetMetaRows(db) {
+      if (window.supabaseData && typeof window.supabaseData.getQuizSetMeta === 'function') {
+        return await window.supabaseData.getQuizSetMeta('appsc');
+      }
+      // Narrow metadata-only fallback (never select('*') or full metadata blob)
+      var cols = 'id,quiz_key,legacy_key,title,group_name,stage,subject,sub_subject,topic,sub_topic,order_index';
+      var qRes = await db.from('quiz_sets').select(cols).eq('course', 'appsc').limit(1000);
+      if (qRes && qRes.error) {
+        qRes = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+      }
+      return (qRes && qRes.data) || [];
+    }
+
+    async function fetchMaterialMetaRows(db) {
+      if (window.supabaseData && typeof window.supabaseData.getCourseMaterialMeta === 'function') {
+        return await window.supabaseData.getCourseMaterialMeta('appsc', ['syllabus', 'theory', 'essay']);
+      }
+      // Narrow metadata-only fallback (never content_html or metadata JSON blob)
+      var cols = 'id,legacy_key,material_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index,updated_at';
+      var mRes = await db.from('study_materials').select(cols).eq('course', 'appsc').limit(1000);
+      if (mRes && mRes.error) {
+        mRes = await db.from('study_materials').select('id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index').eq('course', 'appsc').limit(1000);
+      }
+      return (mRes && mRes.data) || [];
+    }
+
+    async function fastLoadAllAPPSCData(opts) {
+      var options = opts || {};
+      var now = Date.now();
+      var cachedMat = !options.force ? readSessionMetaCache(APPSC_MAT_META_KEY) : null;
+      var cachedQuiz = !options.force ? readSessionMetaCache(APPSC_QUIZ_META_KEY) : null;
+      var matFresh = !!(cachedMat && (now - cachedMat.ts) < APPSC_META_CACHE_TTL_MS);
+      var quizFresh = !!(cachedQuiz && (now - cachedQuiz.ts) < APPSC_META_CACHE_TTL_MS);
+
+      var matRowsRaw, quizRowsRaw;
+      if (matFresh && quizFresh) {
+        matRowsRaw = cachedMat.rows;
+        quizRowsRaw = cachedQuiz.rows;
+      } else {
+        var db = await window.supabaseReady;
+        var results = await Promise.all([
+          matFresh ? Promise.resolve(cachedMat.rows) : fetchMaterialMetaRows(db).then(function(rows) {
+            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_MAT_META_KEY, rows);
+            return rows;
+          }),
+          quizFresh ? Promise.resolve(cachedQuiz.rows) : fetchQuizSetMetaRows(db).then(function(rows) {
+            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_QUIZ_META_KEY, rows);
+            return rows;
+          })
+        ]);
+        matRowsRaw = results[0];
+        quizRowsRaw = results[1];
+      }
+
+      var matRows = Array.isArray(matRowsRaw) ? matRowsRaw : ((matRowsRaw && matRowsRaw.data) || []);
+      var quizRows = Array.isArray(quizRowsRaw) ? quizRowsRaw : ((quizRowsRaw && quizRowsRaw.data) || []);
 
       var sylMap = {}, essayMap = {};
       matRows.forEach(function(r) {
-        var m = r.metadata || {};
         var k = r.legacy_key || r.material_key || r.id;
-        var rawSubj = r.subject || m.subject || 'History';
+        var rawSubj = r.subject || 'History';
+        var cached = theoryContentCache[k];
         var itemObj = {
           id: r.id,
-          title: r.title || m.title || 'Untitled',
-          group: r.group_name || m.group || 'Group 1',
-          stage: r.stage || m.stage || 'Prelims',
+          key: k,
+          title: r.title || 'Untitled',
+          group: r.group_name || 'Group 1',
+          stage: r.stage || 'Prelims',
           subject: mapKeyToSubject(rawSubj),
           rawSubject: rawSubj,
-          subSubject: r.sub_subject || m.subSubject || rawSubj || 'General',
-          topic: r.topic || m.topic || r.title || 'General',
-          content: r.content_html || m.content || '',
-          imageUrls: r.image_urls || m.imageUrls || [],
-          order: r.order_index || m.order || 0
+          subSubject: r.sub_subject || rawSubj || 'General',
+          topic: r.topic || r.title || 'General',
+          content: cached ? cached.content : undefined,
+          imageUrls: cached ? (cached.imageUrls || []) : [],
+          updatedAt: r.updated_at || (cached && cached.updatedAt) || null,
+          topicCount: (cached && typeof cached.topicCount === 'number') ? cached.topicCount : null,
+          contentBytes: (cached && typeof cached.bytes === 'number') ? cached.bytes : null,
+          _contentLoaded: !!cached,
+          order: r.order_index || 0
         };
         if (r.material_type === 'essay') essayMap[k] = itemObj;
         else sylMap[k] = itemObj;
@@ -623,11 +902,12 @@
         var m = r.metadata || {};
         var k = r.quiz_key || r.legacy_key || r.id;
         var info = extractCleanHierarchyFromDBRow(r);
+        var rawCnt = (r.count !== undefined && r.count !== null) ? r.count : m.count;
 
         quizMap[k] = {
           id: r.id,
           key: k,
-          count: Number(m.count) || 20,
+          count: Number(rawCnt) || 20,
           group: info.group,
           stage: info.stage,
           subject: info.subject,
@@ -930,8 +1210,8 @@
     function sendChat(){var i=document.getElementById('chat-inp'),m=i.value.trim(),b=document.getElementById('chat-send-btn');if(!m)return;appendChat(m,'user');i.value='';if(b)b.disabled=true;var tid='t_'+Date.now();appendChat('🤔 Thinking...','bot',tid);setTimeout(function(){var found=getArr(DB.theory).find(function(t){return (t.content&&t.content.toLowerCase().indexOf(m.toLowerCase())!==-1)||(t.title&&t.title.toLowerCase().indexOf(m.toLowerCase())!==-1);});appendChat(found?'<strong>['+found.subject+' - '+found.title+']</strong><br>'+(found.content||'').replace(/<[^>]*>/g,' ').substring(0,320)+'...':'💡 Ask about APPSC History, Polity, Economy, Geography, Science, or practice with our Topic-wise Quizzes & Grand Test!','bot');var n=document.getElementById(tid);if(n)n.remove();if(b)b.disabled=false;},400);}
     function appendChat(t,s,i){var b=document.getElementById('chat-msgs');b.innerHTML+='<div class="chat-msg '+s+'" '+(i?'id="'+i+'"':'')+'><div class="msg-bub">'+t+'</div></div>';b.scrollTop=b.scrollHeight;}
 
-    function updateGroupFilter(val){currentGroup=val;subCategory='ALL';buildDynamicSubCategories();refreshUI();}
-    function updateStageFilter(val){currentStage=val;subCategory='ALL';buildDynamicSubCategories();refreshUI();}
+    function updateGroupFilter(val){activeTheoryRenderGen++;lastUserBrowseAt=Date.now();currentGroup=val;subCategory='ALL';buildDynamicSubCategories();refreshUI();}
+    function updateStageFilter(val){activeTheoryRenderGen++;lastUserBrowseAt=Date.now();currentStage=val;subCategory='ALL';buildDynamicSubCategories();refreshUI();}
 
     // ==================== UTILITY ====================
     function getArr(obj){if(!obj)return[];var r=[];Object.keys(obj).forEach(function(k){r.push(obj[k]);});r.sort(function(a,b){return(a.order||999999)-(b.order||999999);});return r;}
@@ -1074,13 +1354,207 @@
         + '})();<\/script>';
     }
 
-    function renderTheoryBodyContent(id) {
+    async function renderHtmlChunkedIntoHost(hostEl, rawHtml, isStaleFn, progressLabel) {
+      if (!hostEl) return false;
+      var html = String(rawHtml || '');
+      if (html.length <= CHUNK_RENDER_BYTES) {
+        await yieldToMain();
+        if (isStaleFn && isStaleFn()) return false;
+        hostEl.innerHTML = html;
+        return true;
+      }
+      var sizeLabel = formatBytes(html.length);
+      var labelPrefix = progressLabel || 'Rendering';
+      hostEl.innerHTML = '<div class="chunk-progress"><span class="spinner"></span><span>' + labelPrefix + ' (' + sizeLabel + ')...</span></div>';
+      await yieldToMain();
+      if (isStaleFn && isStaleFn()) return false;
+
+      var scratch = document.createElement('div');
+      scratch.innerHTML = html;
+      var topNodes = [];
+      while (scratch.firstChild) {
+        topNodes.push(scratch.firstChild);
+        scratch.removeChild(scratch.firstChild);
+      }
+      hostEl.innerHTML = '';
+      var progBar = document.createElement('div');
+      progBar.className = 'chunk-progress';
+      progBar.textContent = '⏳ ' + labelPrefix + ' 0 / ' + topNodes.length + ' (' + sizeLabel + ')...';
+      hostEl.appendChild(progBar);
+
+      var batchSize = 25;
+      for (var i = 0; i < topNodes.length; i += batchSize) {
+        if (isStaleFn && isStaleFn()) return false;
+        var frag = document.createDocumentFragment();
+        var end = Math.min(topNodes.length, i + batchSize);
+        for (var j = i; j < end; j++) frag.appendChild(topNodes[j]);
+        hostEl.appendChild(frag);
+        progBar.textContent = '⏳ ' + labelPrefix + ' ' + end + ' / ' + topNodes.length + ' (' + sizeLabel + ')...';
+        await yieldToMain();
+      }
+      if (progBar.parentNode) progBar.parentNode.removeChild(progBar);
+      return !(isStaleFn && isStaleFn());
+    }
+
+    function snapshotSdmPageMeta(pg) {
+      if (!pg) return { fp: '', head: '', len: 0, title: '' };
+      var hEl = pg.querySelector ? pg.querySelector('h1, h2, h3, h4, .sdm-topic-title, .topic-title, .sdm-heading') : null;
+      var title = (pg.getAttribute && (pg.getAttribute('data-topic-title') || pg.getAttribute('data-title'))) || (hEl ? String(hEl.textContent || '').trim() : '');
+      var txt = normSdmTopicKey(pg.textContent || '');
+      return {
+        title: title,
+        head: txt.slice(0, 80),
+        len: txt.length,
+        fp: txt.length + ':' + txt.slice(0, 160) + '|' + txt.slice(-80)
+      };
+    }
+
+    function prepareLazySdmBookHost(rawHtml, safeIdAttr, scopeSel, preferredTopicIdx) {
+      var frag = extractSafeInlineFragment(rawHtml, scopeSel);
+      var inlineHost = document.createElement('div');
+      inlineHost.className = 'theory-inline-host sdm-direct-host';
+      inlineHost.setAttribute('data-inline-id', safeIdAttr);
+
+      // Parse into detached scratch host so non-active .sdm-page DOM trees never hit the live DOM or MutationObserver
+      var detached = document.createElement('div');
+      detached.innerHTML = frag.fullHtml;
+      if (typeof mergeStudentSdmBooks === 'function') {
+        mergeStudentSdmBooks(detached);
+      }
+
+      var book = detached.querySelector ? detached.querySelector('.sdm-book') : null;
+      var pages = book && book.querySelectorAll ? Array.prototype.slice.call(book.querySelectorAll('.sdm-page')) : [];
+      var activePageRaw = '';
+      var activeIdx = 0;
+
+      if (book && pages.length > 1) {
+        var reqIdx = (typeof preferredTopicIdx === 'number' && !isNaN(preferredTopicIdx) && preferredTopicIdx >= 0)
+          ? Math.floor(preferredTopicIdx)
+          : -1;
+        if (reqIdx >= 0) {
+          activeIdx = Math.max(0, Math.min(pages.length - 1, reqIdx));
+        } else {
+          activeIdx = readStudentSdmTopicIdx(book);
+        }
+
+        var lazyStore = [];
+        pages.forEach(function(pg, idx) {
+          var meta = snapshotSdmPageMeta(pg);
+          lazyStore[idx] = pg.innerHTML || '';
+          var isOn = (idx === activeIdx);
+          pg.setAttribute('data-topic-idx', String(idx));
+          pg.setAttribute('data-sdm-page-index', String(idx));
+          pg.setAttribute('aria-hidden', isOn ? 'false' : 'true');
+          if (meta.title && !(pg.getAttribute && pg.getAttribute('data-topic-title'))) {
+            pg.setAttribute('data-topic-title', meta.title);
+          }
+          if (meta.fp) pg.setAttribute('data-sdm-fp', meta.fp);
+          if (meta.head) pg.setAttribute('data-sdm-head', meta.head);
+          pg.setAttribute('data-sdm-len', String(meta.len || 0));
+          pg.classList.toggle('is-active', isOn);
+          pg.classList.toggle('sdm-page-active', isOn);
+
+          if (isOn) {
+            activePageRaw = lazyStore[idx];
+            pg.setAttribute('data-sdm-lazy-page', '0');
+            pg.removeAttribute('hidden');
+            pg.hidden = false;
+            if (pg.style && pg.style.display === 'none') pg.style.display = '';
+            // If active page itself is huge (>60 KB), empty now and chunk-render it into live DOM next
+            if (activePageRaw.length > CHUNK_RENDER_BYTES) {
+              pg.innerHTML = '';
+              pg.setAttribute('data-sdm-lazy-page', '1');
+            }
+          } else {
+            pg.innerHTML = '';
+            pg.setAttribute('data-sdm-lazy-page', '1');
+            if (pg.style) pg.style.display = 'none';
+          }
+        });
+
+        book._sdmLazyPages = lazyStore;
+        book.setAttribute('data-sdm-topic', String(activeIdx));
+        book.setAttribute('data-topic-idx', String(activeIdx));
+        book.setAttribute('data-sdm-page-index', String(activeIdx));
+        var pills = book.querySelectorAll ? Array.prototype.slice.call(book.querySelectorAll(SDM_STUDENT_PILL_SEL)) : [];
+        pills.forEach(function(btn, bi) {
+          var pOn = (bi === activeIdx);
+          btn.classList.toggle('is-active', pOn);
+          btn.setAttribute('aria-pressed', pOn ? 'true' : 'false');
+          btn.setAttribute('aria-selected', pOn ? 'true' : 'false');
+        });
+        book.querySelectorAll('.sdm-cur-topic').forEach(function(n) { n.textContent = String(activeIdx + 1); });
+        book.querySelectorAll('.sdm-tot-topic').forEach(function(n) { n.textContent = String(pages.length); });
+      }
+
+      while (detached.firstChild) {
+        var ch = detached.firstChild;
+        detached.removeChild(ch);
+        inlineHost.appendChild(ch);
+      }
+
+      return {
+        host: inlineHost,
+        book: book,
+        activeIdx: activeIdx,
+        activePageRaw: activePageRaw,
+        totalPages: pages.length
+      };
+    }
+
+    async function hydrateLazySdmPage(bookEl, pageIdx, ownerEl, opts) {
+      if (!bookEl || !bookEl.querySelectorAll) return false;
+      var pages = Array.prototype.slice.call(bookEl.querySelectorAll('.sdm-page'));
+      if (!pages.length) return false;
+      var clamped = Math.max(0, Math.min(pages.length - 1, parseInt(pageIdx, 10) || 0));
+      var pg = pages[clamped];
+      if (!pg) return false;
+      var rawPage = (bookEl._sdmLazyPages && typeof bookEl._sdmLazyPages[clamped] === 'string')
+        ? bookEl._sdmLazyPages[clamped]
+        : null;
+      if (pg.getAttribute('data-sdm-lazy-page') !== '1' || rawPage === null) {
+        return false;
+      }
+
+      var myToken = (bookEl._sdmPageRenderToken = (bookEl._sdmPageRenderToken || 0) + 1);
+      var myGen = activeTheoryRenderGen;
+      var isStale = function() {
+        return bookEl._sdmPageRenderToken !== myToken || activeTheoryRenderGen !== myGen;
+      };
+
+      var ok = await renderHtmlChunkedIntoHost(pg, rawPage, isStale, 'Rendering topic ' + (clamped + 1));
+      if (!ok || isStale()) return false;
+      pg.setAttribute('data-sdm-lazy-page', '0');
+
+      var mountOwner = ownerEl || sdmClosest(bookEl, '[data-theory="true"], .theory-content, .theory-section') || bookEl;
+      if (window.CSTTS && typeof window.CSTTS.remountSdmSection === 'function') {
+        window.CSTTS.remountSdmSection(pg, mountOwner);
+      } else if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+        window.CSTTS.mountContainer(mountOwner);
+      }
+      if (!opts || !opts.skipLangReapply) {
+        scheduleLanguageReapply(120);
+      }
+      return true;
+    }
+
+    async function renderTheoryBodyContent(id, opts) {
+      var options = opts || {};
       var el = document.getElementById(id);
       if (!el || SYL_CONTENT_MAP[id] === undefined) return;
+      var myToken = (el._renderToken = (el._renderToken || 0) + 1);
+      var myGen = activeTheoryRenderGen;
+      var isStale = function() {
+        return el._renderToken !== myToken || activeTheoryRenderGen !== myGen || !el.classList.contains('show');
+      };
+
       var raw = SYL_CONTENT_MAP[id];
       var target = el.querySelector('.theory-body') || el;
       if (!raw || !String(raw).trim()) {
         target.innerHTML = '<p style="color:var(--mut);">No content inside this topic yet.</p>';
+        el.setAttribute('data-lazy-theory', '0');
+        el.classList.add('theory-content');
+        el.setAttribute('data-theory', 'true');
         return;
       }
       var isSdmBook = /sdm-book|sdm-page|sdm-qa-item/i.test(raw);
@@ -1090,20 +1564,50 @@
       var scopeSel = '.theory-inline-host[data-inline-id="' + safeIdAttr + '"]';
 
       if (!hasScriptTag || isSdmBook) {
-        if (hasHtmlDocOrStyle || isSdmBook) {
+        if (isSdmBook) {
+          target.innerHTML = '<div class="chunk-progress"><span class="spinner"></span><span>Preparing active topic (' + formatBytes(raw.length) + ')...</span></div>';
+          await yieldToMain();
+          if (isStale()) return;
+
+          var prepared = prepareLazySdmBookHost(raw, safeIdAttr, scopeSel, options.preferredTopicIdx);
+          if (isStale()) return;
+          target.innerHTML = '';
+          target.appendChild(prepared.host);
+          el.setAttribute('data-lazy-theory', '0');
+          el.classList.add('theory-content');
+          el.setAttribute('data-theory', 'true');
+
+          if (prepared.book && prepared.activePageRaw && prepared.activePageRaw.length > CHUNK_RENDER_BYTES) {
+            await hydrateLazySdmPage(prepared.book, prepared.activeIdx, el, { skipLangReapply: true });
+            if (isStale()) return;
+          }
+          await yieldToMain();
+          if (isStale()) return;
+          if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+            window.CSTTS.mountContainer(el);
+          }
+          scheduleLanguageReapply(120);
+          return;
+        }
+
+        if (hasHtmlDocOrStyle) {
           var frag = extractSafeInlineFragment(raw, scopeSel);
           var inlineHost = document.createElement('div');
-          inlineHost.className = 'theory-inline-host' + (isSdmBook ? ' sdm-direct-host' : '');
+          inlineHost.className = 'theory-inline-host';
           inlineHost.setAttribute('data-inline-id', safeIdAttr);
-          inlineHost.innerHTML = frag.fullHtml;
           target.innerHTML = '';
           target.appendChild(inlineHost);
+          var okInline = await renderHtmlChunkedIntoHost(inlineHost, frag.fullHtml, isStale, 'Rendering chapter');
+          if (!okInline || isStale()) return;
         } else {
-          target.innerHTML = raw;
+          var okRaw = await renderHtmlChunkedIntoHost(target, raw, isStale, 'Rendering chapter');
+          if (!okRaw || isStale()) return;
         }
-        if (isSdmBook && typeof mergeStudentSdmBooks === 'function') {
-          mergeStudentSdmBooks(el);
-        }
+        el.setAttribute('data-lazy-theory', '0');
+        el.classList.add('theory-content');
+        el.setAttribute('data-theory', 'true');
+        await yieldToMain();
+        if (isStale()) return;
         if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
           window.CSTTS.mountContainer(el);
         }
@@ -1141,8 +1645,12 @@
         var fallbackHost = document.createElement('div');
         fallbackHost.className = 'theory-inline-host theory-translated-fallback';
         fallbackHost.setAttribute('data-inline-id', safeIdAttr);
-        fallbackHost.innerHTML = textFrag.fullHtml;
         target.appendChild(fallbackHost);
+        var okText = await renderHtmlChunkedIntoHost(fallbackHost, textFrag.fullHtml, isStale, 'Rendering text view');
+        if (!okText || isStale()) return;
+        el.setAttribute('data-lazy-theory', '0');
+        el.classList.add('theory-content');
+        el.setAttribute('data-theory', 'true');
         if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
           window.CSTTS.mountContainer(el);
         }
@@ -1164,6 +1672,9 @@
           } catch (e) {}
         });
         target.appendChild(ifr);
+        el.setAttribute('data-lazy-theory', '0');
+        el.classList.add('theory-content');
+        el.setAttribute('data-theory', 'true');
       }
     }
 
@@ -1253,25 +1764,33 @@
       var rm = function(n) { if (!n) return; if (typeof n.remove === 'function') n.remove(); else if (n.parentNode) n.parentNode.removeChild(n); };
       for (var i = 0; i < origPages.length; i++) {
         var pg = origPages[i];
+        var isLazyPg = !!(pg.getAttribute && pg.getAttribute('data-sdm-lazy-page') === '1');
         var pid = (pg.id && String(pg.id).trim()) ? String(pg.id).trim() : '';
         var hEl = pg.querySelector ? pg.querySelector('h1, h2, h3, h4, .sdm-topic-title, .topic-title, .sdm-heading') : null;
         var tKey = normSdmTopicKey(pg.getAttribute('data-topic-title') || pg.getAttribute('data-title') || (hEl ? hEl.textContent : '') || (aligned && origPills[i] ? origPills[i].textContent : ''));
-        var bNorm = '';
-        if (typeof pg.cloneNode === 'function') {
-          var cl = pg.cloneNode(true);
-          if (cl.querySelectorAll) cl.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-pager, .sdm-pills, .sdm-reveal-btn, .sdm-countdown, button, script, style').forEach(rm);
-          bNorm = normSdmTopicKey(cl.textContent || '');
-        } else { bNorm = normSdmTopicKey(pg.textContent || ''); }
-        var head80 = bNorm.slice(0, 80);
-        var fp = bNorm.length + ':' + bNorm.slice(0, 160) + '|' + bNorm.slice(-80);
-        var isDup = (pid && seenIds[pid]) || (bNorm.length >= 25 && seenBody[fp]) || (tKey && tKey.length >= 3 && seenTitles[tKey] && (bNorm.length < 25 || seenTitles[tKey].indexOf(head80) !== -1));
+        var bNorm = '', head80 = '', fp = '', bLen = 0;
+        if (isLazyPg) {
+          fp = (pg.getAttribute && pg.getAttribute('data-sdm-fp')) || '';
+          head80 = ((pg.getAttribute && pg.getAttribute('data-sdm-head')) || '').slice(0, 80);
+          bLen = parseInt((pg.getAttribute && pg.getAttribute('data-sdm-len')) || '0', 10) || 0;
+        } else {
+          if (typeof pg.cloneNode === 'function') {
+            var cl = pg.cloneNode(true);
+            if (cl.querySelectorAll) cl.querySelectorAll('.cs-tts-mount-bar, .cs-tts-para-btn, .sdm-pager, .sdm-pills, .sdm-reveal-btn, .sdm-countdown, button, script, style').forEach(rm);
+            bNorm = normSdmTopicKey(cl.textContent || '');
+          } else { bNorm = normSdmTopicKey(pg.textContent || ''); }
+          bLen = bNorm.length;
+          head80 = bNorm.slice(0, 80);
+          fp = bNorm.length + ':' + bNorm.slice(0, 160) + '|' + bNorm.slice(-80);
+        }
+        var isDup = (pid && seenIds[pid]) || (fp && bLen >= 25 && seenBody[fp]) || (tKey && tKey.length >= 3 && seenTitles[tKey] && (isLazyPg ? (head80 ? seenTitles[tKey].indexOf(head80) !== -1 : bLen === 0) : (bLen < 25 || seenTitles[tKey].indexOf(head80) !== -1)));
         if (isDup) {
           rm(pg);
           if (aligned && origPills[i]) rm(origPills[i]);
           continue;
         }
         if (pid) seenIds[pid] = true;
-        if (bNorm.length >= 25) seenBody[fp] = true;
+        if (fp && bLen >= 25) seenBody[fp] = true;
         if (tKey && tKey.length >= 3) { if (!seenTitles[tKey]) seenTitles[tKey] = []; seenTitles[tKey].push(head80); }
         if (i === origActiveIdx) keptActive = keptPages.length;
         keptPages.push(pg);
@@ -1383,7 +1902,14 @@
     window.renderSdmTopic = function(containerOrId, topicIdx) {
       var el = resolveSdmContainerEl(containerOrId);
       if (!el) return -1;
-      var bookEl = (el.matches && el.matches('.sdm-book')) ? el : (mergeStudentSdmBooks(el) || (el.querySelector ? el.querySelector('.sdm-book') : null));
+      var bookEl = (el.matches && el.matches('.sdm-book'))
+        ? el
+        : ((el.querySelector && el.querySelector('.sdm-book')) || null);
+      if (bookEl && !(bookEl.getAttribute && bookEl.getAttribute('data-sdm-deduped') === '1') && typeof mergeStudentSdmBooks === 'function') {
+        bookEl = mergeStudentSdmBooks(el) || bookEl;
+      } else if (!bookEl && typeof mergeStudentSdmBooks === 'function') {
+        bookEl = mergeStudentSdmBooks(el);
+      }
       var scope = bookEl || el;
       if (el.querySelectorAll) {
         el.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
@@ -1394,9 +1920,13 @@
       var parsedIdx = parseInt(topicIdx, 10);
       var clamped = pages.length ? Math.max(0, Math.min(pages.length - 1, isNaN(parsedIdx) ? 0 : parsedIdx)) : (isNaN(parsedIdx) || parsedIdx < 0 ? 0 : parsedIdx);
 
+      var setByApi = false;
       if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
         var switched = window.CSTTS.setSdmPage(scope, clamped);
-        if (switched >= 0) clamped = switched;
+        if (switched >= 0) {
+          clamped = switched;
+          setByApi = true;
+        }
       } else if (pages.length) {
         pages.forEach(function(p, i) {
           var active = (i === clamped);
@@ -1406,6 +1936,8 @@
           if (active) {
             p.removeAttribute('hidden');
             if (p.style && p.style.display === 'none') p.style.display = '';
+          } else if (p.style) {
+            p.style.display = 'none';
           }
         });
         pills.forEach(function(btn, i) {
@@ -1425,7 +1957,12 @@
         bookEl.setAttribute('data-topic-idx', String(clamped));
         bookEl.setAttribute('data-sdm-page-index', String(clamped));
       }
-      if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+      var targetPg = pages[clamped];
+      if (targetPg && targetPg.getAttribute && targetPg.getAttribute('data-sdm-lazy-page') === '1' && bookEl && bookEl._sdmLazyPages) {
+        hydrateLazySdmPage(bookEl, clamped, el);
+      } else if (!setByApi && targetPg && window.CSTTS && typeof window.CSTTS.remountSdmSection === 'function') {
+        window.CSTTS.remountSdmSection(targetPg, el);
+      } else if (!setByApi && window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
         window.CSTTS.mountContainer(el);
       }
       scheduleLanguageReapply(120);
@@ -1483,13 +2020,16 @@
           var targetIdx = pills.indexOf(topicBtn);
           if (targetIdx < 0) targetIdx = sdmParseIdx(topicBtn, ['data-sdm-topic-btn', 'data-topic-idx', 'data-page-idx'], 0);
           if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') window.CSTTS.stopAllSpeech(true);
+          lastUserBrowseAt = Date.now();
           var switchedIdx = (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function')
             ? window.CSTTS.setSdmPage(book, targetIdx, { source: 'student-capture' })
             : window.renderSdmTopic(book, targetIdx);
+          var finalTopicIdx = switchedIdx >= 0 ? switchedIdx : targetIdx;
+          if (book._sdmLazyPages) hydrateLazySdmPage(book, finalTopicIdx, host || book, { skipLangReapply: true });
           scheduleLanguageReapply(120);
           if (typeof window.CustomEvent === 'function') {
             window.dispatchEvent(new window.CustomEvent('cs-sdm-topic-select', {
-              detail: { container: host || book, sdmBook: book, topicIdx: switchedIdx >= 0 ? switchedIdx : targetIdx, source: 'student-capture' }
+              detail: { container: host || book, sdmBook: book, topicIdx: finalTopicIdx, source: 'student-capture' }
             }));
           }
           return;
@@ -1538,13 +2078,16 @@
             console.debug('[SDM Nav]', { dir: dir, curIdx: curIdx, delta: delta, nextIdx: nextIdx, pagesLen: pages.length, source: 'student' });
           }
           if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') window.CSTTS.stopAllSpeech(true);
+          lastUserBrowseAt = Date.now();
           var switchedNavIdx = (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function')
             ? window.CSTTS.setSdmPage(navBook, nextIdx, { source: 'student-capture-nav' })
             : window.renderSdmTopic(navBook, nextIdx);
+          var finalNavIdx = switchedNavIdx >= 0 ? switchedNavIdx : nextIdx;
+          if (navBook._sdmLazyPages) hydrateLazySdmPage(navBook, finalNavIdx, navHost || navBook, { skipLangReapply: true });
           scheduleLanguageReapply(120);
           if (typeof window.CustomEvent === 'function') {
             window.dispatchEvent(new window.CustomEvent('cs-sdm-topic-select', {
-              detail: { container: navHost || navBook, sdmBook: navBook, topicIdx: switchedNavIdx >= 0 ? switchedNavIdx : nextIdx, source: 'student-capture-nav' }
+              detail: { container: navHost || navBook, sdmBook: navBook, topicIdx: finalNavIdx, source: 'student-capture-nav' }
             }));
           }
         }
@@ -1584,13 +2127,57 @@
       }
     };
 
-    window.tog = function(id, forceOpen){
+    window.retryStudentLazyChapter = function(id) {
+      var metaInfo = SYL_META_MAP[id];
+      if (metaInfo && metaInfo.key) delete theoryContentCache[metaInfo.key];
+      delete SYL_CONTENT_MAP[id];
+      window.tog(id, true, { forceFetch: true });
+    };
+
+    window.tog = async function(id, forceOpen, opts){
+      var options = opts || {};
       var el = document.getElementById(id);
-      if(!el) return;
+      if(!el) return false;
       var isShowing = forceOpen ? (el.classList.add('show'), true) : el.classList.toggle('show');
-      if(isShowing && SYL_CONTENT_MAP[id] !== undefined){
-        renderTheoryBodyContent(id);
+      if (!forceOpen) lastUserBrowseAt = Date.now();
+      if (!isShowing) {
+        el._renderToken = (el._renderToken || 0) + 1;
+        return false;
       }
+
+      if (SYL_CONTENT_MAP[id] !== undefined) {
+        await renderTheoryBodyContent(id, options);
+        return true;
+      }
+
+      var metaInfo = SYL_META_MAP[id];
+      if (metaInfo && metaInfo.key) {
+        var myGen = activeTheoryRenderGen;
+        var myToken = (el._renderToken = (el._renderToken || 0) + 1);
+        var bodyTarget = el.querySelector('.theory-body') || el;
+        bodyTarget.innerHTML = '<div class="lazy-loading-box"><span class="spinner"></span><span>Loading chapter content...</span></div>';
+        try {
+          var loadedHtml = await hydrateStudentTheoryContent(metaInfo.key, { force: !!options.forceFetch });
+          if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return false;
+          var item = metaInfo.item || (DB.theory && DB.theory[metaInfo.key]) || (DB.essay && DB.essay[metaInfo.key]);
+          var imgHtml = (metaInfo.type === 'theory' && item && item.imageUrls) ? getImgs(item.imageUrls) : '';
+          SYL_CONTENT_MAP[id] = (loadedHtml || 'No content yet') + imgHtml;
+          if (item) updateStudentRowMetaUI(id, item);
+          if (metaInfo.type === 'essay') {
+            el.innerHTML = SYL_CONTENT_MAP[id];
+          } else {
+            await renderTheoryBodyContent(id, options);
+          }
+          return true;
+        } catch (err) {
+          if (activeTheoryRenderGen !== myGen || el._renderToken !== myToken || !el.classList.contains('show')) return false;
+          console.error('[Student Lazy Load] Failed:', metaInfo.key, err);
+          var safeRetryId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+          bodyTarget.innerHTML = '<div class="lazy-loading-box" style="color:#f87171;"><span>⚠️ Failed to load chapter content.</span><button type="button" class="btn btn-sm" style="background:#2563eb;color:#fff;margin-left:8px;" onclick="window.retryStudentLazyChapter(\'' + safeRetryId + '\')">🔄 Retry</button></div>';
+          return false;
+        }
+      }
+      return true;
     };
 
     function shuffleArray(arr){var a=arr.slice();for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var tmp=a[i];a[i]=a[j];a[j]=tmp;}return a;}
@@ -1598,9 +2185,11 @@
     function closeModal(){document.getElementById('img-modal').classList.remove('show');}
 
     // ==================== NAVIGATION ====================
-    function selectSubject(s){sub=s;subCategory='ALL';if(studyType==='grandtest')studyType='quiz';refreshUI();}
-    function selectSubCategory(c){subCategory=c;refreshUI();}
+    function selectSubject(s){activeTheoryRenderGen++;lastUserBrowseAt=Date.now();sub=s;subCategory='ALL';if(studyType==='grandtest')studyType='quiz';refreshUI();}
+    function selectSubCategory(c){activeTheoryRenderGen++;lastUserBrowseAt=Date.now();subCategory=c;refreshUI();}
     function setStudyType(t){
+      activeTheoryRenderGen++;
+      lastUserBrowseAt=Date.now();
       studyType = (t === 'syllabus') ? 'theory' : t;
       subCategory = 'ALL';
       buildDynamicSubCategories();
@@ -1894,7 +2483,9 @@
     }
 
     function renderTheory(so,ca,h){
+      activeTheoryRenderGen++;
       SYL_CONTENT_MAP = {};
+      SYL_META_MAP = {};
       var items = getArr(DB.theory).filter(function(item){
         if(item.subject !== sub) return false;
         if(currentGroup !== 'ALL' && item.group && item.group !== 'ALL' && item.group !== currentGroup) return false;
@@ -1905,11 +2496,40 @@
       if(items.length){
         items.forEach(function(t,i){
           var sid='it_'+i;
+          var itemKey = String(t.key || t.id || sid);
           var chapId = String(t.id || t.key || sid).replace(/"/g, '&quot;');
+          var chapKeyAttr = itemKey.replace(/"/g, '&quot;');
+          var chapTitle = String(t.title || 'Chapter');
+          var chapTitleAttr = chapTitle.replace(/"/g, '&quot;');
           var rowGrad = (i % 2 === 0) ? so.lightGrad : so.darkGrad;
-          SYL_CONTENT_MAP[sid] = (t.content||'No content yet') + getImgs(t.imageUrls);
-          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>📖 '+(t.title||'Chapter')+'</span><span class="badge-pill">View Theory <b>[+]</b></span></div>'
-            +'<div id="'+sid+'" class="ch-content theory-content" data-theory="true" data-chapter-id="'+chapId+'" data-chapter-title="'+String(t.title||'').replace(/"/g,'&quot;')+'"><div class="theory-body"></div></div>';
+          var cached = theoryContentCache[itemKey];
+          var knownTopics = (typeof t.topicCount === 'number' && t.topicCount > 0)
+            ? t.topicCount
+            : (cached && typeof cached.topicCount === 'number' && cached.topicCount > 0 ? cached.topicCount : 0);
+          var knownBytes = (typeof t.contentBytes === 'number')
+            ? t.contentBytes
+            : (cached && typeof cached.bytes === 'number' ? cached.bytes : null);
+
+          SYL_META_MAP[sid] = { key: itemKey, id: t.id || itemKey, item: t, type: 'theory' };
+          if (cached && typeof cached.content === 'string') {
+            SYL_CONTENT_MAP[sid] = (cached.content || 'No content yet') + getImgs(cached.imageUrls || t.imageUrls);
+          }
+
+          var metaHtml = '<span class="ch-meta-wrap">';
+          if (t.subSubject && t.subSubject !== 'General' && t.subSubject !== t.subject) {
+            metaHtml += '<span class="meta-pill">📂 ' + String(t.subSubject).replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</span>';
+          }
+          metaHtml += '<span id="st_topics_' + sid + '" class="meta-pill" style="' + (knownTopics > 0 ? 'display:inline-flex;' : 'display:none;') + '">' + (knownTopics > 0 ? ('📑 ' + knownTopics + ' topic' + (knownTopics === 1 ? '' : 's')) : '') + '</span>';
+          if (typeof knownBytes === 'number') {
+            var heavy = knownBytes >= HEAVY_CHAPTER_BYTES;
+            metaHtml += '<span id="st_size_' + sid + '" class="size-badge' + (heavy ? ' warn' : '') + '">' + (heavy ? '⚠️ ' : '📦 ') + formatBytes(knownBytes) + '</span>';
+          } else {
+            metaHtml += '<span id="st_size_' + sid + '" class="size-badge">⚡ On demand</span>';
+          }
+          metaHtml += '</span>';
+
+          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>📖 '+chapTitle.replace(/</g,'&lt;').replace(/>/g,'&gt;')+metaHtml+'</span><span class="badge-pill">View Theory <b>[+]</b></span></div>'
+            +'<div id="'+sid+'" class="ch-content" data-lazy-theory="1" data-chapter-key="'+chapKeyAttr+'" data-chapter-id="'+chapId+'" data-chapter-title="'+chapTitleAttr+'"><div class="theory-body"></div></div>';
         });
       } else {
         h+='<div style="padding:40px;text-align:center;color:var(--mut);">⏳ No theory content found for this filter. Switch to <b>📝 Quiz</b> tab to practice questions!</div>';
@@ -1919,7 +2539,9 @@
     var renderSyllabus = renderTheory;
 
     function renderEssay(so,ca,h){
+      activeTheoryRenderGen++;
       SYL_CONTENT_MAP = {};
+      SYL_META_MAP = {};
       var items = getArr(DB.essay).filter(function(item){
         if(currentGroup !== 'ALL' && item.group && item.group !== 'ALL' && item.group !== currentGroup) return false;
         if(currentStage !== 'ALL' && item.stage && item.stage !== 'ALL' && item.stage !== currentStage) return false;
@@ -1929,9 +2551,14 @@
       if(items.length){
         items.forEach(function(t,i){
           var sid='es_'+i;
+          var itemKey = String(t.key || t.id || sid);
           var rowGrad = (i % 2 === 0) ? so.lightGrad : so.darkGrad;
-          SYL_CONTENT_MAP[sid] = (t.content||'No essay content yet');
-          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>✍️ '+(t.title||'Essay Topic')+'</span><span class="badge-pill">Read Essay <b>[+]</b></span></div><div id="'+sid+'" class="ch-content"></div>';
+          var cached = theoryContentCache[itemKey];
+          SYL_META_MAP[sid] = { key: itemKey, id: t.id || itemKey, item: t, type: 'essay' };
+          if (cached && typeof cached.content === 'string') {
+            SYL_CONTENT_MAP[sid] = cached.content || 'No essay content yet';
+          }
+          h+='<div class="ch-row" style="background:'+rowGrad+';" onclick="tog(\''+sid+'\')"><span>✍️ '+(t.title||'Essay Topic')+'</span><span class="badge-pill">Read Essay <b>[+]</b></span></div><div id="'+sid+'" class="ch-content" data-lazy-theory="1" data-chapter-key="'+itemKey.replace(/"/g,'&quot;')+'"></div>';
         });
       } else {
         h+='<div style="padding:40px;text-align:center;color:var(--mut);">⏳ No essays found yet.</div>';
@@ -2208,6 +2835,10 @@
 
     var lastSyncedChapterId = '';
     var lastSyncedTopicIdx = -1;
+    var lastLiveSyncSig = '';
+    var lastLiveSyncAt = 0;
+    var lastLiveSyncTs = 0;
+    var liveDisplayGen = 0;
 
     function resolveTtsLocaleFromPayload(lang) {
       if (!lang) return LANG_TO_TTS_LOCALE[readPrefLang()] || 'en-IN';
@@ -2215,8 +2846,38 @@
       return LANG_TO_TTS_LOCALE[norm] || 'en-IN';
     }
 
-    function displaySyncedChapter(payload) {
+    function buildLiveSyncSignature(payload) {
+      if (!payload || typeof payload !== 'object') return '';
+      var tIdx = (typeof payload.topicIdx === 'number' && !isNaN(payload.topicIdx) && payload.topicIdx >= 0) ? Math.floor(payload.topicIdx) : -1;
+      var pIdx = (typeof payload.paragraphIndex === 'number' && !isNaN(payload.paragraphIndex) && payload.paragraphIndex >= 0) ? Math.floor(payload.paragraphIndex) : -1;
+      return [
+        payload.action || '',
+        payload.subject || '',
+        payload.chapterId || '',
+        tIdx,
+        pIdx,
+        payload.lang || '',
+        payload.rate || ''
+      ].join('|');
+    }
+
+    function isUserActivelyBrowsingDifferentChapter(targetId) {
+      if (lastUserBrowseAt > 0) {
+        var openEls = document.querySelectorAll('#content-area .ch-content.show');
+        if (openEls && openEls.length > 0) {
+          for (var i = 0; i < openEls.length; i++) {
+            var oid = String(openEls[i].getAttribute('data-chapter-id') || '').trim();
+            if (!targetId || oid !== targetId) return true;
+          }
+        }
+        if (Date.now() - lastUserBrowseAt < 15000) return true;
+      }
+      return false;
+    }
+
+    async function displaySyncedChapter(payload) {
       if (!payload) return null;
+      var mySyncGen = ++liveDisplayGen;
       var targetSub = mapKeyToSubject(payload.subject || sub || 'History');
       var targetId = String(payload.chapterId || '').trim();
       var targetTopicIdx = (typeof payload.topicIdx === 'number' && !isNaN(payload.topicIdx) && payload.topicIdx >= 0)
@@ -2226,7 +2887,7 @@
       var existingMatched = null;
 
       if (sameChapterOpen) {
-        var existingCands = document.querySelectorAll('#content-area [data-theory="true"]');
+        var existingCands = document.querySelectorAll('#content-area [data-chapter-id]');
         for (var c = 0; c < existingCands.length; c++) {
           if (String(existingCands[c].getAttribute('data-chapter-id') || '').trim() === targetId) {
             existingMatched = existingCands[c];
@@ -2236,15 +2897,18 @@
       }
 
       var matched = existingMatched;
+      var isAlreadyShowingSame = !!(matched && matched.classList && matched.classList.contains('show') && matched.getAttribute('data-lazy-theory') !== '1');
       if (!matched) {
-        studyType = 'theory';
-        sub = targetSub;
-        subCategory = 'ALL';
-        buildDynamicSubCategories();
-        refreshUI();
+        if (studyType !== 'theory' || sub !== targetSub || subCategory !== 'ALL') {
+          studyType = 'theory';
+          sub = targetSub;
+          subCategory = 'ALL';
+          buildDynamicSubCategories();
+          refreshUI();
+        }
 
-        // Match existing rendered chapter container by chapterId or title
-        var candidates = document.querySelectorAll('#content-area [data-theory="true"]');
+        // Match existing rendered chapter container by chapterId or title (supports collapsed lazy rows)
+        var candidates = document.querySelectorAll('#content-area [data-chapter-id]');
         var targetTitle = String(payload.title || '').trim().toLowerCase();
 
         for (var i = 0; i < candidates.length; i++) {
@@ -2256,30 +2920,36 @@
             break;
           }
         }
+        isAlreadyShowingSame = !!(matched && matched.classList && matched.classList.contains('show') && matched.getAttribute('data-lazy-theory') !== '1');
       }
 
-      var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(payload.content || ''));
-      if (matched) {
-        if (payload.content && !SYL_CONTENT_MAP[matched.id]) {
-          SYL_CONTENT_MAP[matched.id] = payload.content;
+      var effectiveContent = payload.content || '';
+      if (!effectiveContent && matched && matched.getAttribute && matched.getAttribute('data-lazy-theory') === '1') {
+        var mKey = matched.getAttribute('data-chapter-key') || targetId;
+        if (mKey) {
+          try {
+            effectiveContent = await hydrateStudentTheoryContent(mKey);
+          } catch (e) {}
+          if (mySyncGen !== liveDisplayGen) return null;
         }
-        window.tog(matched.id, true);
-        if (payload.content && !SYL_CONTENT_MAP[matched.id]) {
-          var bodyEl = matched.querySelector('.theory-body') || matched;
-          if (isSdmContent) {
-            var sdmFrag = extractSafeInlineFragment(payload.content, '.theory-inline-host[data-inline-id="live_sdm"]');
-            var sdmHost = document.createElement('div');
-            sdmHost.className = 'theory-inline-host sdm-direct-host';
-            sdmHost.setAttribute('data-inline-id', 'live_sdm');
-            sdmHost.innerHTML = sdmFrag.fullHtml;
-            bodyEl.innerHTML = '';
-            bodyEl.appendChild(sdmHost);
-          } else {
-            bodyEl.innerHTML = payload.content;
-          }
+      } else if (!effectiveContent && !matched && targetId) {
+        try {
+          effectiveContent = await hydrateStudentTheoryContent(targetId);
+        } catch (e) {}
+        if (mySyncGen !== liveDisplayGen) return null;
+      }
+
+      var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(effectiveContent || ''));
+      if (matched) {
+        if (effectiveContent && !SYL_CONTENT_MAP[matched.id]) {
+          SYL_CONTENT_MAP[matched.id] = effectiveContent;
+        }
+        if (!isAlreadyShowingSame) {
+          await window.tog(matched.id, true, { preferredTopicIdx: targetTopicIdx >= 0 ? targetTopicIdx : undefined });
+          if (mySyncGen !== liveDisplayGen) return null;
         }
       } else {
-        // Chapter not yet in cached DB.theory — inject a temporary synced Theory card in direct DOM
+        // Chapter not yet in cached DB.theory — inject a temporary synced Theory card lazily
         var ca = document.getElementById('content-area');
         if (ca) {
           var tmpId = 'live_synced_chapter';
@@ -2293,44 +2963,42 @@
           head.innerHTML = '<span>📡 LIVE: ' + (String(payload.title || 'Live Theory Chapter').replace(/</g, '&lt;').replace(/>/g, '&gt;')) + '</span><span class="badge-pill">Live Broadcast</span>';
           var box = document.createElement('div');
           box.id = 'live_synced_body';
-          box.className = 'ch-content theory-content show';
-          box.setAttribute('data-theory', 'true');
+          box.className = 'ch-content show';
+          box.setAttribute('data-lazy-theory', '1');
           box.setAttribute('data-chapter-id', targetId || 'live');
           box.setAttribute('data-chapter-title', String(payload.title || 'Live Theory Chapter'));
           var bodyDiv = document.createElement('div');
           bodyDiv.className = 'theory-body';
-          if (isSdmContent) {
-            var tmpFrag = extractSafeInlineFragment(payload.content || '', '.theory-inline-host[data-inline-id="live_synced_body"]');
-            var tmpHost = document.createElement('div');
-            tmpHost.className = 'theory-inline-host sdm-direct-host';
-            tmpHost.setAttribute('data-inline-id', 'live_synced_body');
-            tmpHost.innerHTML = tmpFrag.fullHtml;
-            bodyDiv.appendChild(tmpHost);
-          } else {
-            bodyDiv.innerHTML = payload.content || '';
-          }
           box.appendChild(bodyDiv);
           wrap.appendChild(head);
           wrap.appendChild(box);
           ca.appendChild(wrap);
+          SYL_CONTENT_MAP['live_synced_body'] = effectiveContent || '';
+          await renderTheoryBodyContent('live_synced_body', { preferredTopicIdx: targetTopicIdx >= 0 ? targetTopicIdx : undefined });
+          if (mySyncGen !== liveDisplayGen) return null;
           matched = box;
         }
       }
 
       if (matched) {
-        // Clear old highlights before switching topic or paragraph
         if (matched.querySelectorAll) {
           matched.querySelectorAll('.tts-hl').forEach(function(n) { n.classList.remove('tts-hl'); });
           matched.classList.remove('tts-reading-now');
         }
-        // Merge duplicate .sdm-book blocks before switching topic or mounting TTS
-        if (typeof mergeStudentSdmBooks === 'function') {
-          mergeStudentSdmBooks(matched);
+        var bookEl = matched.querySelector ? matched.querySelector('.sdm-book') : null;
+        if (bookEl && !(bookEl.getAttribute && bookEl.getAttribute('data-sdm-deduped') === '1') && typeof mergeStudentSdmBooks === 'function') {
+          bookEl = mergeStudentSdmBooks(matched) || bookEl;
         }
-        // Switch .sdm-book to the synced topicIdx FIRST if provided
         if (targetTopicIdx >= 0 && typeof window.renderSdmTopic === 'function') {
-          window.renderSdmTopic(matched, targetTopicIdx);
-        } else if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
+          var curShownIdx = readStudentSdmTopicIdx(bookEl || matched);
+          if (curShownIdx !== targetTopicIdx || !isAlreadyShowingSame) {
+            window.renderSdmTopic(matched, targetTopicIdx);
+          }
+          if (bookEl && bookEl._sdmLazyPages) {
+            await hydrateLazySdmPage(bookEl, targetTopicIdx, matched, { skipLangReapply: true });
+            if (mySyncGen !== liveDisplayGen) return null;
+          }
+        } else if (!isAlreadyShowingSame && window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
           window.CSTTS.mountContainer(matched);
         }
         lastSyncedChapterId = targetId || String(matched.getAttribute('data-chapter-id') || '');
@@ -2376,9 +3044,9 @@
           if (!hasTargetPara && typeof matched.scrollIntoView === 'function') {
             try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
           }
-        } else if (hasTargetPara && (isSdmContent || !/<!doctype|<html/i.test(payload.content || ''))) {
+        } else if (hasTargetPara && (isSdmContent || !/<!doctype|<html/i.test(effectiveContent || ''))) {
           highlightSyncedParagraph(matched, payload);
-        } else if (typeof matched.scrollIntoView === 'function') {
+        } else if (!isAlreadyShowingSame && typeof matched.scrollIntoView === 'function') {
           try { matched.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
         }
       }
@@ -2397,7 +3065,8 @@
       return false;
     }
 
-    function playLivePayload(payload, containerEl) {
+    async function playLivePayload(payload, containerEl, opts) {
+      var options = opts || {};
       if (!payload || !window.CSTTS) return;
       var lang = resolveTtsLocaleFromPayload(payload.lang);
       var rate = (typeof payload.rate === 'number' && !isNaN(payload.rate)) ? payload.rate : 1.0;
@@ -2405,14 +3074,18 @@
       window.CSTTS.setLanguage(lang);
       window.CSTTS.setRate(rate);
 
-      var raw = payload.content || '';
+      var raw = payload.content || (containerEl && SYL_CONTENT_MAP[containerEl.id]) || '';
       var isSdmContent = /sdm-book|sdm-page|sdm-qa-item/i.test(String(raw)) || !!(containerEl && containerEl.querySelector && containerEl.querySelector('.sdm-page, .sdm-qa-item'));
       var ifr = (containerEl && containerEl.querySelector) ? containerEl.querySelector('iframe.syl-iframe') : null;
       if (containerEl && !ifr && (isSdmContent || !/<!doctype|<html/i.test(raw))) {
         var syncTopicIdx = (typeof payload.topicIdx === 'number' && !isNaN(payload.topicIdx) && payload.topicIdx >= 0) ? Math.floor(payload.topicIdx) : undefined;
-        if (syncTopicIdx !== undefined && typeof window.renderSdmTopic === 'function') {
+        if (!options.skipTopicSwitch && syncTopicIdx !== undefined && typeof window.renderSdmTopic === 'function') {
           syncTopicIdx = window.renderSdmTopic(containerEl, syncTopicIdx);
           if (syncTopicIdx >= 0) lastSyncedTopicIdx = syncTopicIdx;
+        }
+        var book = containerEl.querySelector ? containerEl.querySelector('.sdm-book') : null;
+        if (book && book._sdmLazyPages && syncTopicIdx !== undefined) {
+          await hydrateLazySdmPage(book, syncTopicIdx, containerEl, { skipLangReapply: true });
         }
         var resolved = resolveSyncedParagraph(containerEl, payload);
         window.CSTTS.playContainer(containerEl, {
@@ -2436,8 +3109,20 @@
       }
     }
 
-    function handleLiveTtsSync(payload) {
+    async function handleLiveTtsSync(payload) {
       if (!payload || typeof payload !== 'object' || !payload.action) return;
+      var sig = buildLiveSyncSignature(payload);
+      var now = Date.now();
+      var ts = (typeof payload.timestamp === 'number' && payload.timestamp > 0) ? payload.timestamp : 0;
+      if (payload.action !== 'stop') {
+        if ((ts && ts === lastLiveSyncTs && sig === lastLiveSyncSig) || (sig && sig === lastLiveSyncSig && (now - lastLiveSyncAt) < 1500)) {
+          return;
+        }
+      }
+      lastLiveSyncSig = sig;
+      lastLiveSyncAt = now;
+      lastLiveSyncTs = ts;
+
       activeLivePayload = payload;
       var topicSuffix = (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0)
         ? (' [Page ' + (payload.topicIdx + 1) + ']')
@@ -2451,17 +3136,22 @@
         var incomingTopicChanged = (typeof payload.topicIdx === 'number' && payload.topicIdx >= 0 && payload.topicIdx !== lastSyncedTopicIdx);
         var incomingChapterChanged = (payload.chapterId && String(payload.chapterId) !== lastSyncedChapterId);
         pendingLivePayload = payload;
-        var containerEl = displaySyncedChapter(payload);
         updateStudentLiveBanner('🔴 LIVE: ' + label, true);
         if (liveAudioUnlocked) {
           showLiveUnlockBanner(false);
+          var containerEl = await displaySyncedChapter(payload);
+          if (!containerEl) return;
           if (incomingTopicChanged || incomingChapterChanged) {
             if (window.CSTTS && typeof window.CSTTS.stopAllSpeech === 'function') {
               window.CSTTS.stopAllSpeech(true);
             }
           }
-          playLivePayload(payload, containerEl);
+          await playLivePayload(payload, containerEl, { skipTopicSwitch: true });
         } else {
+          // Do not wipe/yank the student's view mid-browse while live audio is locked
+          if (!isUserActivelyBrowsingDifferentChapter(String(payload.chapterId || '').trim())) {
+            await displaySyncedChapter(payload);
+          }
           showLiveUnlockBanner(true);
         }
       } else if (payload.action === 'pause') {
@@ -2489,10 +3179,12 @@
           if (st.isPlaying) {
             window.CSTTS.resumeSpeech();
           } else if (liveAudioUnlocked && pendingLivePayload) {
-            var el = displaySyncedChapter(pendingLivePayload);
-            playLivePayload(pendingLivePayload, el);
+            var el = await displaySyncedChapter(pendingLivePayload);
+            if (el) await playLivePayload(pendingLivePayload, el, { skipTopicSwitch: true });
           } else if (pendingLivePayload) {
-            displaySyncedChapter(pendingLivePayload);
+            if (!isUserActivelyBrowsingDifferentChapter(String(pendingLivePayload.chapterId || '').trim())) {
+              await displaySyncedChapter(pendingLivePayload);
+            }
             showLiveUnlockBanner(true);
           }
         }
@@ -2547,15 +3239,15 @@
         var langVal = resolveTtsLocaleFromPayload(detail.lang);
         var rateVal = (typeof detail.rate === 'number' && !isNaN(detail.rate)) ? detail.rate : 1.0;
         updateStudentLiveBanner('⏭ Advancing to Topic ' + (nextIdx + 1) + ' of ' + pages.length + '...', true);
-        studentAutoAdvanceTimer = setTimeout(function() {
+        studentAutoAdvanceTimer = setTimeout(async function() {
           studentAutoAdvanceTimer = null;
           if (window.CSTTS && typeof window.CSTTS.setSdmPage === 'function') {
             window.CSTTS.setSdmPage(scope, nextIdx, { silentEvent: true, source: 'auto' });
           } else if (typeof window.renderSdmTopic === 'function') {
             window.renderSdmTopic(scope, nextIdx);
           }
-          if (window.CSTTS && typeof window.CSTTS.mountContainer === 'function') {
-            window.CSTTS.mountContainer(el);
+          if (book && book._sdmLazyPages) {
+            await hydrateLazySdmPage(book, nextIdx, el, { skipLangReapply: true });
           }
           if (pages[nextIdx] && typeof pages[nextIdx].scrollIntoView === 'function') {
             try { pages[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
@@ -2576,7 +3268,7 @@
       }
     });
 
-    function enableLiveAudioAndSync() {
+    async function enableLiveAudioAndSync() {
       liveAudioUnlocked = true;
       showLiveUnlockBanner(false);
       // Warm up Web Speech API inside direct user gesture
@@ -2590,8 +3282,8 @@
 
       var targetPayload = pendingLivePayload || activeLivePayload;
       if (targetPayload && (targetPayload.action === 'play' || targetPayload.action === 'resume')) {
-        var el = displaySyncedChapter(targetPayload);
-        playLivePayload(targetPayload, el);
+        var el = await displaySyncedChapter(targetPayload);
+        if (el) await playLivePayload(targetPayload, el, { skipTopicSwitch: true });
       }
     }
 
