@@ -530,10 +530,10 @@
         if (window.supabaseData && typeof window.supabaseData.getQuizSetMeta === 'function') {
           rows = await window.supabaseData.getQuizSetMeta('appsc');
         } else {
-          var qCols = 'id,quiz_key,legacy_key,title,group_name,stage,subject,sub_subject,topic,sub_topic,order_index';
+          var qCols = 'id,quiz_key,title,subject,order_index';
           var res = await db.from('quiz_sets').select(qCols).eq('course', 'appsc').limit(1000);
           if (res && res.error) {
-            res = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+            res = await db.from('quiz_sets').select('id,quiz_key,title,subject').eq('course', 'appsc').limit(1000);
           }
           rows = (res && res.data) || [];
         }

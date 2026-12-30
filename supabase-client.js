@@ -44,7 +44,30 @@
   };
   var safeSettings = ['loginEnabled', 'copyEnabled', 'guestAutoLogin', 'guestId', 'sscHierarchy', 'bulkQuizMode', 'bulkDefaultClass', 'bulkDefaultSubject','proGames_students','proGames_subscriptions'];
 
+  var BAD_COLS_STORAGE_KEY = 'cs_sb_badcols_v1';
   var invalidColsCache = { quiz_sets: {}, quiz_questions: {}, study_materials: {} };
+  try {
+    if (g.localStorage) {
+      var savedBadCols = JSON.parse(g.localStorage.getItem(BAD_COLS_STORAGE_KEY) || 'null');
+      if (savedBadCols && typeof savedBadCols === 'object') {
+        ['quiz_sets', 'quiz_questions', 'study_materials'].forEach(function (tbl) {
+          if (savedBadCols[tbl] && typeof savedBadCols[tbl] === 'object') {
+            invalidColsCache[tbl] = Object.assign({}, savedBadCols[tbl]);
+          }
+        });
+      }
+    }
+  } catch (_) {}
+
+  function markBadCol(table, col) {
+    if (!table || !col) return;
+    if (!invalidColsCache[table]) invalidColsCache[table] = {};
+    if (invalidColsCache[table][col]) return;
+    invalidColsCache[table][col] = true;
+    try {
+      if (g.localStorage) g.localStorage.setItem(BAD_COLS_STORAGE_KEY, JSON.stringify(invalidColsCache));
+    } catch (_) {}
+  }
 
   function ok(r) {
     if (r.error) {
@@ -154,11 +177,11 @@
 
   function extractMissingColName(err) {
     var msg = String((err && (err.message || err.details || err.hint)) || '');
-    var m1 = msg.match(/Could not find the '([^']+)' column/i);
+    var m1 = msg.match(/Could not find the ['"]?([a-z0-9_]+)['"]? column/i);
     if (m1) return m1[1];
-    var m2 = msg.match(/column "([^"]+)" of relation/i);
+    var m2 = msg.match(/column\s+["']?[a-z0-9_]+\.["']?([a-z0-9_]+)["']?\s+(?:of relation|does not exist)/i);
     if (m2) return m2[1];
-    var m3 = msg.match(/column ([a-z0-9_]+) does not exist/i);
+    var m3 = msg.match(/column\s+["']?([a-z0-9_]+)["']?\s+(?:of relation|does not exist)/i);
     if (m3) return m3[1];
     return null;
   }
@@ -632,36 +655,68 @@
       if (t) f.material_type = t;
       return (await all('study_materials', filt(f))).map(decode);
     },
-    // Lightweight metadata-only query (excludes content_html and metadata JSON blob)
+    // Lightweight metadata-only query (excludes content_html, metadata blob, and non-core optional columns)
     getCourseMaterialMeta: async function (c, materialTypes) {
       var db = await ready;
-      var cols = ['id', 'legacy_key', 'material_key', 'material_type', 'title', 'group_name', 'stage', 'subject', 'sub_subject', 'topic', 'order_index', 'updated_at', 'created_at', 'is_published'];
+      var baseCols = ['id', 'legacy_key', 'material_type', 'title', 'group_name', 'stage', 'subject', 'sub_subject', 'topic', 'order_index'];
       var types = Array.isArray(materialTypes) ? materialTypes : (materialTypes ? [materialTypes] : null);
-      var out = [];
+      var out = null;
+      var lastErr = null;
       for (var attempt = 0; attempt < 8; attempt++) {
-        cols = cols.filter(function (col) { return !invalidColsCache.study_materials[col]; });
-        if (!cols.length) throw Error('No valid metadata columns for study_materials');
+        var cols = baseCols.filter(function (col) { return !invalidColsCache.study_materials[col]; });
+        if (!cols.length) break;
         var q = db.from('study_materials').select(cols.join(','));
         if (c) q = q.eq('course', c);
         if (types && types.length) q = q.in('material_type', types);
-        if (!invalidColsCache.study_materials.order_index) q = q.order('order_index', { ascending: true });
-        var res = await q.limit(1000);
+        if (!invalidColsCache.study_materials.order_index && cols.indexOf('order_index') !== -1) {
+          q = q.order('order_index', { ascending: true });
+        }
+        var res;
+        try {
+          res = await q.limit(1000);
+        } catch (netErr) {
+          lastErr = netErr;
+          break;
+        }
         if (res && res.error) {
-          var msg = String(res.error.message || res.error.details || '');
-          var m = msg.match(/column\s+(?:study_materials\.)?["']?([a-z0-9_]+)["']?\s+does not exist/i)
-            || msg.match(/Could not find the ['"]?([a-z0-9_]+)['"]? column/i);
-          if (m && m[1] && cols.indexOf(m[1]) !== -1) {
-            invalidColsCache.study_materials[m[1]] = true;
+          lastErr = res.error;
+          var badCol = extractMissingColName(res.error);
+          if (badCol && baseCols.indexOf(badCol) !== -1 && !invalidColsCache.study_materials[badCol]) {
+            console.warn('[Auto-Heal study_materials meta] Skipping missing column "' + badCol + '"');
+            markBadCol('study_materials', badCol);
             continue;
           }
-          if (/order_index/i.test(msg)) {
-            invalidColsCache.study_materials.order_index = true;
+          var msg = String((res.error && (res.error.message || res.error.details || res.error.hint)) || '');
+          if (/order_index/i.test(msg) && !invalidColsCache.study_materials.order_index) {
+            markBadCol('study_materials', 'order_index');
             continue;
           }
-          throw res.error;
+          break;
         }
         out = (res && res.data) || [];
+        lastErr = null;
         break;
+      }
+      if (out === null) {
+        try {
+          var mq = db.from('study_materials').select('id,legacy_key,material_type,title,subject');
+          if (c) mq = mq.eq('course', c);
+          if (types && types.length) mq = mq.in('material_type', types);
+          var mfb = await mq.limit(1000);
+          if (mfb && !mfb.error && Array.isArray(mfb.data)) {
+            out = mfb.data;
+            lastErr = null;
+          } else if (mfb && mfb.error) {
+            lastErr = mfb.error;
+          }
+        } catch (fbErr) {
+          lastErr = fbErr;
+        }
+      }
+      if (out === null) {
+        var eMsg = lastErr ? (lastErr.message || String(lastErr)) : 'Unknown error';
+        console.warn('[getCourseMaterialMeta] Falling back to empty list:', eMsg);
+        return [];
       }
       return out;
     },
@@ -672,28 +727,22 @@
       if (!target) return null;
       var row = null;
       if (isUuid(target)) {
-        var byId = await db.from('study_materials').select('id,content_html,metadata,updated_at').eq('id', target).maybeSingle();
-        if (byId && !byId.error && byId.data) row = byId.data;
-        if (!row && byId && byId.error && /updated_at/i.test(String(byId.error.message || ''))) {
-          var byIdFallback = await db.from('study_materials').select('id,content_html,metadata').eq('id', target).maybeSingle();
-          if (byIdFallback && byIdFallback.data) row = byIdFallback.data;
-        }
+        try {
+          var byId = await db.from('study_materials').select('id,content_html,metadata').eq('id', target).maybeSingle();
+          if (byId && !byId.error && byId.data) row = byId.data;
+        } catch (_) {}
       }
-      if (!row) {
-        var lk = db.from('study_materials').select('id,content_html,metadata').eq('legacy_key', target);
-        if (course) lk = lk.eq('course', course);
-        var byLegacy = await lk.maybeSingle();
-        if (byLegacy && !byLegacy.error && byLegacy.data) row = byLegacy.data;
-      }
-      if (!row && !invalidColsCache.study_materials.material_key) {
-        var mk = db.from('study_materials').select('id,content_html,metadata').eq('material_key', target);
-        if (course) mk = mk.eq('course', course);
-        var byMatKey = await mk.maybeSingle();
-        if (byMatKey && byMatKey.error && /material_key/i.test(String(byMatKey.error.message || ''))) {
-          invalidColsCache.study_materials.material_key = true;
-        } else if (byMatKey && byMatKey.data) {
-          row = byMatKey.data;
-        }
+      if (!row && !invalidColsCache.study_materials.legacy_key) {
+        try {
+          var lk = db.from('study_materials').select('id,content_html,metadata').eq('legacy_key', target);
+          if (course) lk = lk.eq('course', course);
+          var byLegacy = await lk.maybeSingle();
+          if (byLegacy && byLegacy.error && extractMissingColName(byLegacy.error) === 'legacy_key') {
+            markBadCol('study_materials', 'legacy_key');
+          } else if (byLegacy && !byLegacy.error && byLegacy.data) {
+            row = byLegacy.data;
+          }
+        } catch (_) {}
       }
       if (!row) return null;
       var meta = row.metadata || {};
@@ -704,80 +753,108 @@
         id: row.id,
         content: html,
         imageUrls: Array.isArray(meta.imageUrls) ? meta.imageUrls : [],
-        updatedAt: row.updated_at || meta.updatedAt || null,
+        updatedAt: meta.updatedAt || null,
         topicCount: (typeof meta.topicCount === 'number' && meta.topicCount >= 0) ? meta.topicCount : null,
         contentBytes: (typeof meta.contentBytes === 'number' && meta.contentBytes >= 0) ? meta.contentBytes : html.length
       };
     },
-    // Lightweight quiz_sets metadata-only query (avoids select('*') and full metadata blobs)
+    // Lightweight quiz_sets metadata-only query (core columns + optional scalar JSON projections, never select('*'))
     getQuizSetMeta: async function (c) {
       var db = await ready;
-      var baseCols = ['id', 'quiz_key', 'legacy_key', 'title', 'group_name', 'stage', 'subject', 'sub_subject', 'topic', 'sub_topic', 'order_index', 'question_count', 'count'];
+      var baseCols = ['id', 'quiz_key', 'title', 'subject', 'order_index'];
       var jsonCols = [
-        'meta_count:metadata->count',
-        'meta_group:metadata->group',
-        'meta_stage:metadata->stage',
-        'meta_subject:metadata->subject',
-        'meta_sub_subject:metadata->subSubject',
-        'meta_topic:metadata->topic',
-        'meta_sub_topic:metadata->subTopic',
-        'meta_order:metadata->order'
+        'meta_count:metadata->>count',
+        'meta_group:metadata->>group',
+        'meta_stage:metadata->>stage',
+        'meta_subject:metadata->>subject',
+        'meta_sub_subject:metadata->>subSubject',
+        'meta_topic:metadata->>topic',
+        'meta_sub_topic:metadata->>subTopic',
+        'meta_order:metadata->>order'
       ];
       var includeJsonProj = !invalidColsCache.quiz_sets.__no_json_proj && !invalidColsCache.quiz_sets.metadata;
-      var out = [];
-      for (var attempt = 0; attempt < 10; attempt++) {
+      var out = null;
+      var lastErr = null;
+      for (var attempt = 0; attempt < 8; attempt++) {
         var cols = baseCols.filter(function (col) { return !invalidColsCache.quiz_sets[col]; });
         if (includeJsonProj) cols = cols.concat(jsonCols);
-        if (!cols.length) throw Error('No valid metadata columns for quiz_sets');
+        if (!cols.length) break;
         var q = db.from('quiz_sets').select(cols.join(','));
         if (c) q = q.eq('course', c);
-        if (!invalidColsCache.quiz_sets.order_index) q = q.order('order_index', { ascending: true });
-        var res = await q.limit(1000);
+        if (!invalidColsCache.quiz_sets.order_index && cols.indexOf('order_index') !== -1) {
+          q = q.order('order_index', { ascending: true });
+        }
+        var res;
+        try {
+          res = await q.limit(1000);
+        } catch (netErr) {
+          lastErr = netErr;
+          break;
+        }
         if (res && res.error) {
-          var msg = String(res.error.message || res.error.details || '');
-          // If PostgREST rejects aliased JSON arrow projections or metadata column is missing, fall back to flat cols
-          if (includeJsonProj && /metadata|meta_|->|syntax|parse|unexpected/i.test(msg)) {
-            if (/column\s+(?:quiz_sets\.)?["']?metadata["']?\s+does not exist/i.test(msg) || /Could not find the ['"]?metadata['"]? column/i.test(msg)) {
-              invalidColsCache.quiz_sets.metadata = true;
+          lastErr = res.error;
+          var msg = String((res.error && (res.error.message || res.error.details || res.error.hint)) || '');
+          var badCol = extractMissingColName(res.error);
+          if (badCol && baseCols.indexOf(badCol) !== -1 && !invalidColsCache.quiz_sets[badCol]) {
+            console.warn('[Auto-Heal quiz_sets meta] Skipping missing column "' + badCol + '"');
+            markBadCol('quiz_sets', badCol);
+            continue;
+          }
+          if (includeJsonProj && /metadata|meta_|->|syntax|parse|unexpected|PGRST100|PGRST204/i.test(msg + ' ' + String(res.error.code || ''))) {
+            if (badCol === 'metadata' || /column\s+(?:quiz_sets\.)?["']?metadata["']?\s+does not exist/i.test(msg)) {
+              markBadCol('quiz_sets', 'metadata');
             } else {
-              invalidColsCache.quiz_sets.__no_json_proj = true;
+              markBadCol('quiz_sets', '__no_json_proj');
             }
             includeJsonProj = false;
             continue;
           }
-          var m = msg.match(/column\s+(?:quiz_sets\.)?["']?([a-z0-9_]+)["']?\s+does not exist/i)
-            || msg.match(/Could not find the ['"]?([a-z0-9_]+)['"]? column/i);
-          if (m && m[1] && baseCols.indexOf(m[1]) !== -1) {
-            invalidColsCache.quiz_sets[m[1]] = true;
+          if (/order_index/i.test(msg) && !invalidColsCache.quiz_sets.order_index) {
+            markBadCol('quiz_sets', 'order_index');
             continue;
           }
-          if (/order_index/i.test(msg)) {
-            invalidColsCache.quiz_sets.order_index = true;
-            continue;
-          }
-          throw res.error;
+          break;
         }
         out = (res && res.data) || [];
+        lastErr = null;
         break;
+      }
+      if (out === null) {
+        try {
+          var qfb = db.from('quiz_sets').select('id,quiz_key,title,subject');
+          if (c) qfb = qfb.eq('course', c);
+          var fbRes = await qfb.limit(1000);
+          if (fbRes && !fbRes.error && Array.isArray(fbRes.data)) {
+            out = fbRes.data;
+            lastErr = null;
+          } else if (fbRes && fbRes.error) {
+            lastErr = fbRes.error;
+          }
+        } catch (fbErr) {
+          lastErr = fbErr;
+        }
+      }
+      if (out === null) {
+        var qErrMsg = lastErr ? (lastErr.message || String(lastErr)) : 'Unknown error';
+        console.warn('[getQuizSetMeta] Falling back to empty list:', qErrMsg);
+        return [];
       }
       return out.map(function (r) {
         var meta = (r && r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
-        var rawCount = (r.question_count !== undefined && r.question_count !== null) ? r.question_count
-          : ((r.count !== undefined && r.count !== null) ? r.count
-            : ((r.meta_count !== undefined && r.meta_count !== null) ? r.meta_count : meta.count));
+        var rawCount = (r.meta_count !== undefined && r.meta_count !== null && r.meta_count !== '') ? r.meta_count : meta.count;
         var rawOrder = (r.order_index !== undefined && r.order_index !== null) ? r.order_index
-          : ((r.meta_order !== undefined && r.meta_order !== null) ? r.meta_order : meta.order);
+          : ((r.meta_order !== undefined && r.meta_order !== null && r.meta_order !== '') ? r.meta_order : meta.order);
         return {
           id: r.id,
           quiz_key: r.quiz_key,
-          legacy_key: r.legacy_key,
+          legacy_key: r.quiz_key || r.id,
           title: r.title,
-          group_name: r.group_name || r.meta_group || meta.group || '',
-          stage: r.stage || r.meta_stage || meta.stage || '',
+          group_name: r.meta_group || meta.group || '',
+          stage: r.meta_stage || meta.stage || '',
           subject: r.subject || r.meta_subject || meta.subject || '',
-          sub_subject: r.sub_subject || r.meta_sub_subject || meta.subSubject || '',
-          topic: r.topic || r.meta_topic || meta.topic || r.title || '',
-          sub_topic: r.sub_topic || r.meta_sub_topic || meta.subTopic || '',
+          sub_subject: r.meta_sub_subject || meta.subSubject || '',
+          topic: r.meta_topic || meta.topic || r.title || '',
+          sub_topic: r.meta_sub_topic || meta.subTopic || '',
           order_index: Number(rawOrder) || 0,
           count: Number(rawCount) || 20
         };

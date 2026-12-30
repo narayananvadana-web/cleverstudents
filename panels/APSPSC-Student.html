@@ -327,6 +327,28 @@
       background: #f1f5f9;
       color: #334155;
     }
+    .load-error-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 8px 15px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: rgba(220, 38, 38, 0.16);
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .load-error-banner.show { display: flex; }
+    body.light-mode .load-error-banner {
+      background: #fef2f2;
+      border-color: #ef4444;
+      color: #991b1b;
+    }
+    .load-error-actions { display: inline-flex; align-items: center; gap: 6px; }
   </style>
   <link rel="stylesheet" href="/css/cs-tts.css">
   <script src="/js/cs-tts.js" defer></script>
@@ -360,6 +382,13 @@
     <div id="liveAudioUnlockBanner" class="live-unlock-banner notranslate" translate="no" role="alert">
       <span>🔊 Live Teacher is reading — browser blocked autoplay audio.</span>
       <button type="button" id="liveAudioUnlockBtn" class="live-unlock-btn" onclick="enableLiveAudioAndSync()">Tap to enable live audio</button>
+    </div>
+    <div id="loadErrorBanner" class="load-error-banner notranslate" translate="no" role="alert">
+      <span id="loadErrorText">⚠️ Some APPSC data could not be loaded.</span>
+      <span class="load-error-actions">
+        <button type="button" class="btn btn-blue btn-xs" onclick="window.retryBootstrapLoad()">🔄 Retry</button>
+        <button type="button" class="btn btn-dark btn-xs" onclick="window.dismissLoadErrorBanner()">Dismiss</button>
+      </span>
     </div>
     
     <div id="shell" class="shell">
@@ -693,30 +722,68 @@
       } catch (e) {}
     }
 
+    function showLoadErrorBanner(msg) {
+      var banner = document.getElementById('loadErrorBanner');
+      var textEl = document.getElementById('loadErrorText');
+      if (textEl && msg) textEl.textContent = msg;
+      if (banner && banner.classList) banner.classList.add('show');
+    }
+
+    window.dismissLoadErrorBanner = function() {
+      var banner = document.getElementById('loadErrorBanner');
+      if (banner && banner.classList) banner.classList.remove('show');
+    };
+
+    window.retryBootstrapLoad = async function() {
+      window.dismissLoadErrorBanner();
+      var ca = document.getElementById('content-area');
+      if (ca) {
+        ca.innerHTML = '<div style="padding:40px;text-align:center;"><span class="spinner"></span> Retrying APPSC Study Materials &amp; Quizzes...</div>';
+      }
+      try {
+        await fastLoadAllAPPSCData({ force: true });
+      } catch (err) {
+        console.warn('[APPSC Bootstrap] Retry failed:', (err && err.message) || err);
+        showLoadErrorBanner('⚠️ Unable to load APPSC data right now. Check connection and retry.');
+      }
+      refreshUI();
+    };
+
     async function fetchQuizSetMetaRows(db) {
       if (window.supabaseData && typeof window.supabaseData.getQuizSetMeta === 'function') {
         return await window.supabaseData.getQuizSetMeta('appsc');
       }
-      // Narrow metadata-only fallback (never select('*') or full metadata blob)
-      var cols = 'id,quiz_key,legacy_key,title,group_name,stage,subject,sub_subject,topic,sub_topic,order_index';
-      var qRes = await db.from('quiz_sets').select(cols).eq('course', 'appsc').limit(1000);
-      if (qRes && qRes.error) {
-        qRes = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+      // Narrow metadata-only fallback using confirmed core columns (never select('*') or full metadata blob)
+      try {
+        var qRes = await db.from('quiz_sets').select('id,quiz_key,title,subject,order_index').eq('course', 'appsc').limit(1000);
+        if (!qRes || qRes.error) {
+          qRes = await db.from('quiz_sets').select('id,quiz_key,title,subject').eq('course', 'appsc').limit(1000);
+        }
+        if (qRes && qRes.error) throw qRes.error;
+        return (qRes && qRes.data) || [];
+      } catch (err) {
+        console.warn('[fetchQuizSetMetaRows] Error:', (err && err.message) || err);
+        return [];
       }
-      return (qRes && qRes.data) || [];
     }
 
     async function fetchMaterialMetaRows(db) {
       if (window.supabaseData && typeof window.supabaseData.getCourseMaterialMeta === 'function') {
         return await window.supabaseData.getCourseMaterialMeta('appsc', ['syllabus', 'theory', 'essay']);
       }
-      // Narrow metadata-only fallback (never content_html or metadata JSON blob)
-      var cols = 'id,legacy_key,material_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index,updated_at';
-      var mRes = await db.from('study_materials').select(cols).eq('course', 'appsc').limit(1000);
-      if (mRes && mRes.error) {
-        mRes = await db.from('study_materials').select('id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index').eq('course', 'appsc').limit(1000);
+      // Narrow metadata-only fallback using confirmed core columns (never content_html or metadata blob)
+      try {
+        var cols = 'id,legacy_key,material_type,title,group_name,stage,subject,sub_subject,topic,order_index';
+        var mRes = await db.from('study_materials').select(cols).eq('course', 'appsc').limit(1000);
+        if (!mRes || mRes.error) {
+          mRes = await db.from('study_materials').select('id,legacy_key,material_type,title,subject').eq('course', 'appsc').limit(1000);
+        }
+        if (mRes && mRes.error) throw mRes.error;
+        return (mRes && mRes.data) || [];
+      } catch (err) {
+        console.warn('[fetchMaterialMetaRows] Error:', (err && err.message) || err);
+        return [];
       }
-      return (mRes && mRes.data) || [];
     }
 
     async function fastLoadAllAPPSCData(opts) {
@@ -726,25 +793,59 @@
       var cachedQuiz = !options.force ? readSessionMetaCache(APPSC_QUIZ_META_KEY) : null;
       var matFresh = !!(cachedMat && (now - cachedMat.ts) < APPSC_META_CACHE_TTL_MS);
       var quizFresh = !!(cachedQuiz && (now - cachedQuiz.ts) < APPSC_META_CACHE_TTL_MS);
+      var failedParts = [];
 
-      var matRowsRaw, quizRowsRaw;
+      var matRowsRaw = [], quizRowsRaw = [];
       if (matFresh && quizFresh) {
         matRowsRaw = cachedMat.rows;
         quizRowsRaw = cachedQuiz.rows;
       } else {
-        var db = await window.supabaseReady;
-        var results = await Promise.all([
-          matFresh ? Promise.resolve(cachedMat.rows) : fetchMaterialMetaRows(db).then(function(rows) {
-            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_MAT_META_KEY, rows);
-            return rows;
-          }),
-          quizFresh ? Promise.resolve(cachedQuiz.rows) : fetchQuizSetMetaRows(db).then(function(rows) {
-            if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_QUIZ_META_KEY, rows);
-            return rows;
-          })
-        ]);
-        matRowsRaw = results[0];
-        quizRowsRaw = results[1];
+        var db = null;
+        try {
+          db = await window.supabaseReady;
+        } catch (connErr) {
+          console.warn('[fastLoadAllAPPSCData] Supabase connection error:', (connErr && connErr.message) || connErr);
+          matRowsRaw = (cachedMat && cachedMat.rows) || [];
+          quizRowsRaw = (cachedQuiz && cachedQuiz.rows) || [];
+          showLoadErrorBanner('⚠️ Could not connect to Supabase. Showing cached data if available.');
+        }
+
+        if (db) {
+          var results = await Promise.all([
+            matFresh
+              ? Promise.resolve(cachedMat.rows)
+              : fetchMaterialMetaRows(db)
+                  .then(function(rows) {
+                    if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_MAT_META_KEY, rows);
+                    return rows || [];
+                  })
+                  .catch(function(err) {
+                    console.warn('[fastLoadAllAPPSCData] Materials load failed:', (err && err.message) || err);
+                    failedParts.push('Theory/Essay');
+                    return (cachedMat && cachedMat.rows) || [];
+                  }),
+            quizFresh
+              ? Promise.resolve(cachedQuiz.rows)
+              : fetchQuizSetMetaRows(db)
+                  .then(function(rows) {
+                    if (Array.isArray(rows) && rows.length) writeSessionMetaCache(APPSC_QUIZ_META_KEY, rows);
+                    return rows || [];
+                  })
+                  .catch(function(err) {
+                    console.warn('[fastLoadAllAPPSCData] Quiz sets load failed:', (err && err.message) || err);
+                    failedParts.push('Quizzes');
+                    return (cachedQuiz && cachedQuiz.rows) || [];
+                  })
+          ]);
+          matRowsRaw = results[0];
+          quizRowsRaw = results[1];
+        }
+      }
+
+      if (failedParts.length > 0) {
+        showLoadErrorBanner('⚠️ Failed to load ' + failedParts.join(' & ') + ' metadata. Tap Retry to try again.');
+      } else if (Array.isArray(matRowsRaw) && Array.isArray(quizRowsRaw) && (matRowsRaw.length > 0 || quizRowsRaw.length > 0)) {
+        window.dismissLoadErrorBanner();
       }
 
       var matRows = Array.isArray(matRowsRaw) ? matRowsRaw : ((matRowsRaw && matRowsRaw.data) || []);
@@ -3369,8 +3470,21 @@
       var prefLang = readPrefLang();
       syncLangSelectUI(prefLang);
       syncTtsLocale(prefLang);
-      await fastLoadAllAPPSCData();
-      refreshUI();
+      try {
+        await fastLoadAllAPPSCData();
+      } catch (err) {
+        console.warn('[APPSC Init] Bootstrap error:', (err && err.message) || err);
+        showLoadErrorBanner('⚠️ Unable to load APPSC Study Materials & Quizzes. Tap Retry to try again.');
+      }
+      try {
+        refreshUI();
+      } catch (uiErr) {
+        console.error('[APPSC Init] Render error:', uiErr);
+        var caEl = document.getElementById('content-area');
+        if (caEl) {
+          caEl.innerHTML = '<div style="padding:32px;text-align:center;color:#f87171;">⚠️ Could not render content. <button type="button" class="btn btn-blue btn-sm" onclick="window.retryBootstrapLoad()">🔄 Retry</button></div>';
+        }
+      }
       subscribeToLiveClassroom();
     }
     window.addEventListener('DOMContentLoaded', initApp);
