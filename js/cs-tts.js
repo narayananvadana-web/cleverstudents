@@ -1947,6 +1947,7 @@
 
   function remountSdmSection(sectionEl, owner) {
     if (!sectionEl || sectionEl.nodeType !== 1 || !sectionEl.querySelectorAll) return;
+    if (sectionEl.getAttribute && sectionEl.getAttribute('data-sdm-lazy-page') === '1') return;
     var mountTarget = owner || getSdmMountOwner(sectionEl) || sectionEl;
     dedupeInlineTtsButtons(sectionEl);
     var qaItems = sectionEl.querySelectorAll('.sdm-qa-item');
@@ -2058,22 +2059,33 @@
 
     for (var i = 0; i < origPages.length; i++) {
       var pg = origPages[i];
+      var isLazyPage = !!(pg.getAttribute && pg.getAttribute('data-sdm-lazy-page') === '1');
       var pid = (pg.id && String(pg.id).trim()) ? String(pg.id).trim() : '';
       var titleKey = getSdmPageTitleKey(pg);
       if (!titleKey && aligned && origPills[i]) {
         titleKey = normalizeSdmKey(origPills[i].textContent || origPills[i].innerText || '');
       }
-      var body = getSdmPageBodyInfo(pg);
+      var body;
+      if (isLazyPage) {
+        var lazyFp = (pg.getAttribute && pg.getAttribute('data-sdm-fp')) || '';
+        var lazyHead = (pg.getAttribute && pg.getAttribute('data-sdm-head')) || '';
+        var lazyLen = parseInt((pg.getAttribute && pg.getAttribute('data-sdm-len')) || '0', 10) || 0;
+        body = { fp: lazyFp, head: lazyHead, len: lazyLen };
+      } else {
+        body = getSdmPageBodyInfo(pg);
+      }
       var head80 = body.head.slice(0, 80);
       var isDup = false;
 
       if (pid && seenIds[pid]) {
         isDup = true;
-      } else if (body.len >= 25 && seenBodyFps[body.fp]) {
+      } else if (body.fp && body.len >= 25 && seenBodyFps[body.fp]) {
         isDup = true;
       } else if (titleKey && titleKey.length >= 3 && seenTitleHeads[titleKey]) {
         var heads = seenTitleHeads[titleKey];
-        if (body.len < 25 || heads.indexOf(head80) !== -1) {
+        if (!isLazyPage && (body.len < 25 || heads.indexOf(head80) !== -1)) {
+          isDup = true;
+        } else if (isLazyPage && (head80 ? heads.indexOf(head80) !== -1 : body.len === 0)) {
           isDup = true;
         }
       }
@@ -2289,6 +2301,46 @@
     // Strip duplicate topic pills/pages, re-index 0..N-1, and sync .sdm-tot-topic to actual page count
     dedupeSdmBookTopics(primary, container);
     return primary;
+  }
+
+  function getActiveSdmPage(container) {
+    if (!container || !container.querySelectorAll) return null;
+    var pages = getSdmPages(container);
+    if (!pages.length) return null;
+    for (var i = 0; i < pages.length; i++) {
+      if (pages[i].classList && pages[i].classList.contains('is-active')) {
+        return pages[i];
+      }
+    }
+    for (var j = 0; j < pages.length; j++) {
+      if (pages[j].classList && pages[j].classList.contains('sdm-page-active')) {
+        return pages[j];
+      }
+    }
+    var idx = readSdmTopicIndex(container);
+    var clamped = Math.max(0, Math.min(pages.length - 1, isNaN(idx) ? 0 : idx));
+    return pages[clamped] || pages[0];
+  }
+
+  function isInsideInactiveSdmPage(node) {
+    var pg = closestSafe(node, '.sdm-page');
+    if (!pg) return false;
+    if (pg.getAttribute && pg.getAttribute('data-sdm-lazy-page') === '1') return true;
+    if (pg.classList && (pg.classList.contains('is-active') || pg.classList.contains('sdm-page-active'))) {
+      return false;
+    }
+    var book = closestSafe(pg, '.sdm-book') || closestSafe(pg, MOUNT_SELECTOR);
+    if (book && book.querySelectorAll) {
+      var pages = getSdmPages(book);
+      if (pages.length > 1) {
+        return getActiveSdmPage(book) !== pg;
+      }
+    }
+    if (pg.hasAttribute && pg.hasAttribute('hidden')) return true;
+    if (pg.hidden === true) return true;
+    if (pg.getAttribute && pg.getAttribute('aria-hidden') === 'true') return true;
+    if (pg.style && pg.style.display === 'none') return true;
+    return false;
   }
 
   function setSdmPage(container, pageIndex, opts) {
@@ -2574,10 +2626,17 @@
   function mountSdmControls(container) {
     if (!container || container.nodeType !== 1 || !container.querySelectorAll) return false;
     var pagerMounted = mountSdmPager(container);
-    var qaItems = container.querySelectorAll('.sdm-qa-item');
+    var owner = getSdmMountOwner(container) || container;
+    var activePage = getActiveSdmPage(container);
+    if (activePage && activePage.getAttribute && activePage.getAttribute('data-sdm-lazy-page') === '1') {
+      return pagerMounted;
+    }
+    var qaScope = activePage || container;
+    var qaItems = qaScope.querySelectorAll('.sdm-qa-item');
     var qaMountedCount = 0;
     for (var i = 0; i < qaItems.length; i++) {
-      if (qaItems[i].closest && qaItems[i].closest(MOUNT_SELECTOR) !== container) continue;
+      if (qaItems[i].closest && qaItems[i].closest(MOUNT_SELECTOR) !== owner) continue;
+      if (isInsideInactiveSdmPage(qaItems[i])) continue;
       if (mountSdmQaItem(qaItems[i])) qaMountedCount++;
     }
     return pagerMounted || qaMountedCount > 0;
@@ -2802,7 +2861,7 @@
     if (!block.matches || !block.matches(PARA_SELECTOR)) return false;
     if (block.getAttribute('data-tts-mounted') === '1') return false;
     if (block.closest && (block.closest('.cs-tts-mount-bar') || block.closest('#floatingTtsBar'))) return false;
-    if (isInsideSdmAnswer(block) || isInsideSdmChrome(block)) return false;
+    if (isInsideSdmAnswer(block) || isInsideSdmChrome(block) || isInsideInactiveSdmPage(block)) return false;
     var ownerQ = block.closest ? block.closest('.sdm-q') : null;
     if (ownerQ && ownerQ !== block) return false;
     var owner = container || (block.closest ? block.closest(MOUNT_SELECTOR) : null);
@@ -2912,13 +2971,25 @@
     var sdmScope = isSelfBook ? el : (getSdmBookEl(el) || el);
     var mountedSdm = mountSdmControls(sdmScope);
     var owner = isMountTarget ? el : (getSdmMountOwner(el) || el);
-    var mountedParas = mountParagraphButtons(owner, sdmScope);
+    var activePage = getActiveSdmPage(sdmScope);
+    var mountedParas = 0;
+    if (activePage) {
+      if (!(activePage.getAttribute && activePage.getAttribute('data-sdm-lazy-page') === '1')) {
+        mountedParas = mountParagraphButtons(owner, activePage);
+      }
+    } else {
+      mountedParas = mountParagraphButtons(owner, sdmScope);
+    }
     return mountedHeader || mountedSdm || mountedParas > 0;
   }
 
   function mountAll(root) {
     var scope = root && root.querySelectorAll ? root : document;
     var mountedCount = 0;
+
+    if (root && root.nodeType === 1 && isInsideInactiveSdmPage(root)) {
+      return 0;
+    }
 
     if (root && root.nodeType === 1 && root.matches && root.matches(MOUNT_SELECTOR)) {
       if (mountContainer(root)) mountedCount++;
@@ -2933,11 +3004,26 @@
     if (root && root.nodeType === 1 && root.closest) {
       var owner = root.closest(MOUNT_SELECTOR);
       if (owner) {
-        if (mountSdmControls(owner)) mountedCount++;
-        if (root.matches && root.matches(PARA_SELECTOR)) {
+        if (isInsideInactiveSdmPage(root)) return mountedCount;
+        var hasSdmStructure = !!(
+          (root.matches && root.matches('.sdm-book, .sdm-page, .sdm-qa-item')) ||
+          (scope.querySelector && scope.querySelector('.sdm-book, .sdm-page, .sdm-qa-item'))
+        );
+        if (hasSdmStructure) {
+          var sdmHost = getSdmBookEl(owner) || owner;
+          if (mountSdmControls(sdmHost)) mountedCount++;
+        }
+        var activeSubPage = (scope.querySelectorAll && scope.querySelectorAll('.sdm-page').length)
+          ? getActiveSdmPage(scope)
+          : null;
+        if (activeSubPage && activeSubPage.getAttribute && activeSubPage.getAttribute('data-sdm-lazy-page') === '1') {
+          return mountedCount;
+        }
+        var paraScanRoot = activeSubPage || scope;
+        if (root.matches && root.matches(PARA_SELECTOR) && !isInsideInactiveSdmPage(root)) {
           if (mountParagraphButton(root, owner)) mountedCount++;
         }
-        var nestedParas = scope.querySelectorAll(PARA_SELECTOR);
+        var nestedParas = paraScanRoot.querySelectorAll(PARA_SELECTOR);
         for (var j = 0; j < nestedParas.length; j++) {
           if (mountParagraphButton(nestedParas[j], owner)) mountedCount++;
         }
@@ -2967,6 +3053,8 @@
           )) {
             continue;
           }
+          if (node.getAttribute && node.getAttribute('data-sdm-lazy-page') === '1') continue;
+          if (isInsideInactiveSdmPage(node)) continue;
           mountAll(node);
         }
       }
@@ -3311,6 +3399,8 @@
     setRate: setRate,
     setQuestionDelay: setQuestionDelay,
     setSdmPage: setSdmPage,
+    getActiveSdmPage: getActiveSdmPage,
+    remountSdmSection: remountSdmSection,
     mergeDuplicateSdmBooks: mergeDuplicateSdmBooks,
     dedupeSdmBookTopics: dedupeSdmBookTopics,
     mountSdmControls: mountSdmControls,

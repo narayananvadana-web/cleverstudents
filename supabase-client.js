@@ -703,6 +703,7 @@
       return {
         id: row.id,
         content: html,
+        imageUrls: Array.isArray(meta.imageUrls) ? meta.imageUrls : [],
         updatedAt: row.updated_at || meta.updatedAt || null,
         topicCount: (typeof meta.topicCount === 'number' && meta.topicCount >= 0) ? meta.topicCount : null,
         contentBytes: (typeof meta.contentBytes === 'number' && meta.contentBytes >= 0) ? meta.contentBytes : html.length
