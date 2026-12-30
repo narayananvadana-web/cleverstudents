@@ -632,6 +632,82 @@
       if (t) f.material_type = t;
       return (await all('study_materials', filt(f))).map(decode);
     },
+    // Lightweight metadata-only query (excludes content_html and metadata JSON blob)
+    getCourseMaterialMeta: async function (c, materialTypes) {
+      var db = await ready;
+      var cols = ['id', 'legacy_key', 'material_key', 'material_type', 'title', 'group_name', 'stage', 'subject', 'sub_subject', 'topic', 'order_index', 'updated_at', 'created_at', 'is_published'];
+      var types = Array.isArray(materialTypes) ? materialTypes : (materialTypes ? [materialTypes] : null);
+      var out = [];
+      for (var attempt = 0; attempt < 8; attempt++) {
+        cols = cols.filter(function (col) { return !invalidColsCache.study_materials[col]; });
+        if (!cols.length) throw Error('No valid metadata columns for study_materials');
+        var q = db.from('study_materials').select(cols.join(','));
+        if (c) q = q.eq('course', c);
+        if (types && types.length) q = q.in('material_type', types);
+        if (!invalidColsCache.study_materials.order_index) q = q.order('order_index', { ascending: true });
+        var res = await q.limit(1000);
+        if (res && res.error) {
+          var msg = String(res.error.message || res.error.details || '');
+          var m = msg.match(/column\s+(?:study_materials\.)?["']?([a-z0-9_]+)["']?\s+does not exist/i)
+            || msg.match(/Could not find the ['"]?([a-z0-9_]+)['"]? column/i);
+          if (m && m[1] && cols.indexOf(m[1]) !== -1) {
+            invalidColsCache.study_materials[m[1]] = true;
+            continue;
+          }
+          if (/order_index/i.test(msg)) {
+            invalidColsCache.study_materials.order_index = true;
+            continue;
+          }
+          throw res.error;
+        }
+        out = (res && res.data) || [];
+        break;
+      }
+      return out;
+    },
+    // Lazy single-chapter HTML payload loader
+    getCourseMaterialContent: async function (idOrKey, course) {
+      var db = await ready;
+      var target = String(idOrKey || '').trim();
+      if (!target) return null;
+      var row = null;
+      if (isUuid(target)) {
+        var byId = await db.from('study_materials').select('id,content_html,metadata,updated_at').eq('id', target).maybeSingle();
+        if (byId && !byId.error && byId.data) row = byId.data;
+        if (!row && byId && byId.error && /updated_at/i.test(String(byId.error.message || ''))) {
+          var byIdFallback = await db.from('study_materials').select('id,content_html,metadata').eq('id', target).maybeSingle();
+          if (byIdFallback && byIdFallback.data) row = byIdFallback.data;
+        }
+      }
+      if (!row) {
+        var lk = db.from('study_materials').select('id,content_html,metadata').eq('legacy_key', target);
+        if (course) lk = lk.eq('course', course);
+        var byLegacy = await lk.maybeSingle();
+        if (byLegacy && !byLegacy.error && byLegacy.data) row = byLegacy.data;
+      }
+      if (!row && !invalidColsCache.study_materials.material_key) {
+        var mk = db.from('study_materials').select('id,content_html,metadata').eq('material_key', target);
+        if (course) mk = mk.eq('course', course);
+        var byMatKey = await mk.maybeSingle();
+        if (byMatKey && byMatKey.error && /material_key/i.test(String(byMatKey.error.message || ''))) {
+          invalidColsCache.study_materials.material_key = true;
+        } else if (byMatKey && byMatKey.data) {
+          row = byMatKey.data;
+        }
+      }
+      if (!row) return null;
+      var meta = row.metadata || {};
+      var html = (typeof row.content_html === 'string' && row.content_html)
+        ? row.content_html
+        : (typeof meta.content === 'string' ? meta.content : '');
+      return {
+        id: row.id,
+        content: html,
+        updatedAt: row.updated_at || meta.updatedAt || null,
+        topicCount: (typeof meta.topicCount === 'number' && meta.topicCount >= 0) ? meta.topicCount : null,
+        contentBytes: (typeof meta.contentBytes === 'number' && meta.contentBytes >= 0) ? meta.contentBytes : html.length
+      };
+    },
     getQuizSets: async function (c) {
       return (await all('quiz_sets', c ? filt({ course: c }) : null)).map(decode);
     },
